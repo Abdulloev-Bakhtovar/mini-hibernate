@@ -20,36 +20,39 @@ public class UserJdbcDao {
         this.dataSource = dataSource;
     }
 
-    public List<User> selectAll() {
+    public List<User> selectAll() throws SQLException {
         List<User> users = new ArrayList<>();
-        try (Connection connection = dataSource.getConnection()) {
-            Statement statement = connection.createStatement();
-            ResultSet resultSet = statement.executeQuery("select * from users");
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery("select id, name, age from users");
+        ) {
             while (resultSet.next()) {
                 users.add(mapRow(resultSet));
             }
-        } catch (SQLException e) {
-            System.out.println("Ошибка при получение всех пользователи: " + e.getMessage());
         }
         return users;
     }
 
-    public Optional<User> selectById(Long id) {
+    public Optional<User> selectById(Long id) throws SQLException {
         Optional<User> user = Optional.empty();
-        try (Connection connection = dataSource.getConnection()) {
-            PreparedStatement statement = connection.prepareStatement("select * from users where id = ?");
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement("select id, name, age from users where id = ?")
+        ) {
             statement.setLong(1, id);
-            ResultSet resultSet = statement.executeQuery();
-            if (resultSet.next()) {
-                user = Optional.of(mapRow(resultSet));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    user = Optional.of(mapRow(resultSet));
+                }
             }
-        } catch (SQLException e) {
-            System.out.println("Ошибка при получении пользователя по id: " + e.getMessage());
         }
         return user;
     }
 
     private User mapRow(ResultSet rs) throws SQLException {
-        return new User(rs.getLong("id"), rs.getString("name"), rs.getInt("age"));
+        return new User(
+                rs.getLong("id"),
+                rs.getString("name"),
+                (Integer) rs.getObject("age")
+        );
     }
 }
