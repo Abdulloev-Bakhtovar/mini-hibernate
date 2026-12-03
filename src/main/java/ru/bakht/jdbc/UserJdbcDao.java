@@ -3,50 +3,37 @@ package ru.bakht.jdbc;
 import ru.bakht.mapping.RowMapper;
 import ru.bakht.model.User;
 
-import javax.sql.DataSource;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 public class UserJdbcDao {
 
-    private final DataSource dataSource;
-    private final RowMapper<User> rowMapper;
+    private final JdbcExecutor jdbcExecutor;
+    private final RowMapper<User> userRowMapper;
 
-    public UserJdbcDao(DataSource dataSource, RowMapper<User> rowMapper) {
-        this.dataSource = dataSource;
-        this.rowMapper = rowMapper;
+    public UserJdbcDao(JdbcExecutor jdbcExecutor, RowMapper<User> userRowMapper) {
+        this.jdbcExecutor = jdbcExecutor;
+        this.userRowMapper = userRowMapper;
     }
 
     public List<User> selectAll() throws SQLException {
-        List<User> users = new ArrayList<>();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("select id, name, age from users");
-             ResultSet resultSet = statement.executeQuery();
-        ) {
-            while (resultSet.next()) {
-                users.add(rowMapper.mapRow(resultSet));
-            }
-        }
-        return users;
+        final String SELECT_ALL = "select id, name, age from users";
+        return jdbcExecutor.query(SELECT_ALL, userRowMapper);
     }
 
     public Optional<User> selectById(Long id) throws SQLException {
-        Optional<User> user = Optional.empty();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("select id, name, age from users where id = ?")
-        ) {
-            statement.setLong(1, id);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    user = Optional.of(rowMapper.mapRow(resultSet));
-                }
-            }
-        }
-        return user;
+        final String SELECT_ALL_BY_ID = "select id, name, age from users where id = ?";
+        return jdbcExecutor.querySingle(SELECT_ALL_BY_ID,userRowMapper, id);
+    }
+
+    public int add(Long id, String name, Integer age) throws SQLException {
+        final String ADD_NEW = "insert into users (id, name, age) values (?, ?, ?)";
+        return jdbcExecutor.update(ADD_NEW, id, name, age);
+    }
+
+    public int update(User userById) throws SQLException {
+        final String UPDATE_USER = "update users set name = ?, age = ? where id = ?";
+        return jdbcExecutor.update(UPDATE_USER, userById.getName(), userById.getAge(), userById.getId());
     }
 }
