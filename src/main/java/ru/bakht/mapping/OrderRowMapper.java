@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
+@Deprecated
 public class OrderRowMapper implements RowMapper<Order> {
 
     @Override

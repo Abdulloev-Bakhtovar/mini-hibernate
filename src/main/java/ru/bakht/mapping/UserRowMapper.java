@@ -5,6 +5,7 @@ import ru.bakht.model.User;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 
+@Deprecated
 public class UserRowMapper implements RowMapper<User> {
 
     @Override

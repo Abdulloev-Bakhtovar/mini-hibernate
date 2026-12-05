@@ -3,9 +3,9 @@ package ru.bakht.model;
 import java.math.BigDecimal;
 
 public class Order {
-    Long id;
-    Long userId;
-    BigDecimal total;
+    private Long id;
+    private Long userId;
+    private BigDecimal total;
 
     public Order() {}
 
