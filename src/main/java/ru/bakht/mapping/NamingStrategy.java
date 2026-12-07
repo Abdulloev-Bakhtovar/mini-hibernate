@@ -1,5 +1,7 @@
 package ru.bakht.mapping;
 
+import java.util.Locale;
+
 public class NamingStrategy {
 
     // "userId" → "user_id", "id" → "id"
@@ -15,5 +17,10 @@ public class NamingStrategy {
             }
         }
         return columnName.toString();
+    }
+
+    // User → users
+    public String toTableName(String simpleName) {
+        return simpleName.toLowerCase() + "s";
     }
 }

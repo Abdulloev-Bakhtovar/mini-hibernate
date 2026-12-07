@@ -123,283 +123,6 @@ UserJdbcDao.selectAll()
 - как generic `T` даёт типобезопасность на уровне компиляции.
 
 Жду код + ответы на 5 вопросов.
-# Общий лог (всё, что преподаватель пишет в чат)
-
----
-
-## 2026-12-02 — Старт, контекст, M02
-
-Изучил проект: `mini-hibernate`, Java 21, Maven, пакет `ru.bakht`.
-Есть `User`, `UserJdbcDao` (selectAll / selectById + приватный `mapRow`), `DataSourceProvider` (HikariCP, PG на 5433).
-M01 закрыт. Продолжаем с M02 — RowMapper<T>.
-
----
-
-# M02 — RowMapper<T> и разделение DAO / Mapping
-
-## 1. Проблема
-
-Сейчас у тебя `mapRow` живёт внутри `UserJdbcDao`. Пока сущность одна — нормально. Но представь реальный проект:
-
-- 30 таблиц → 30 DAO, и в каждом свой `mapRow`;
-- один и тот же `User` читается из `UserJdbcDao`, из `OrderJdbcDao` (join), из отчёта — и в трёх местах три копии маппинга;
-- меняется колонка `name` → `full_name` — правишь в N местах и молишься, что нашёл все;
-- тебе нужно протестировать маппинг отдельно от БД — а он прибит гвоздями к DAO и `ResultSet`.
-
-Плюс вторая проблема, менее очевидная: **DAO знает слишком много**. Он одновременно отвечает за:
-1. SQL и работу с `Connection`/`PreparedStatement`;
-2. преобразование строки в объект.
-
-Это две разные причины для изменения. Классический SRP-разрыв.
-
-## 2. Теория
-
-`RowMapper<T>` — это стратегия преобразования **одной текущей строки** `ResultSet` в объект `T`.
-
-```java
-public interface RowMapper<T> {
-    T mapRow(ResultSet rs) throws SQLException;
-}
-```
-
-Ключевые архитектурные моменты:
-
-- **Одна строка — один вызов.** `RowMapper` не двигает курсор (`rs.next()` делает DAO), не закрывает `ResultSet`,
-  не знает про `Connection`. Он видит только «сейчас курсор стоит на строке — сделай из неё объект».
-- **DAO больше не знает про поля сущности.** Он знает SQL и умеет: «выполнить запрос → для каждой строки вызвать mapper → собрать список».
-- **Маппинг становится переиспользуемым и тестируемым.** Один `UserRowMapper` используется всеми DAO, где встречается `User`.
-- **Типобезопасность через generic.** `RowMapper<User>` гарантирует, что `selectAll` вернёт `List<User>`, а не `List<Object>`.
-
-Почему именно `T`, а не `Object` + касты: generic-параметр протаскивается через сигнатуры DAO-методов,
-и компилятор ловит несоответствие на этапе компиляции, а не `ClassCastException` в рантайме.
-
-## 3. Внутреннее устройство
-
-Как это выглядит в виде потока вызовов:
-
-```
-UserJdbcDao.selectAll()
-  └─ connection.createStatement()
-  └─ statement.executeQuery(sql)          → ResultSet (курсор ДО первой строки)
-  └─ while (rs.next())                    → курсор на строке
-       └─ rowMapper.mapRow(rs)            → new User(...)
-  └─ try-with-resources закрывает rs, stmt, conn
-```
-
-Важно, кто чем владеет:
-- **DAO владеет жизненным циклом** `ResultSet` (открыть/закрыть, двигать курсор).
-- **RowMapper владеет только чтением колонок** текущей строки.
-
-Если mapper начнёт вызывать `rs.next()` — сломается цикл в DAO (ты «съешь» строку). Это самая частая ошибка
-при первом знакомстве с этим паттерном.
-
-Ещё момент: `mapRow` бросает `SQLException`. Это правильно — mapper не должен решать, как обрабатывать ошибку БД.
-Решение (обернуть в своё исключение, залогировать, пробросить) принимает слой выше — DAO/сервис.
-
-## 4. Практика (твоя задача)
-
-Сделай сам, не копируя готовое:
-
-1. Создай `ru.bakht.jdbc.mapping.RowMapper<T>` с единственным методом `T mapRow(ResultSet rs) throws SQLException`.
-2. Создай `ru.bakht.jdbc.mapping.UserRowMapper implements RowMapper<User>` — перенеси туда логику из `UserJdbcDao.mapRow`.
-3. Перепиши `UserJdbcDao`:
-   - конструктор принимает `DataSource` **и** `RowMapper<User>`;
-   - `selectAll()` и `selectById()` используют переданный mapper, а не свой приватный метод;
-   - приватный `mapRow` удали.
-4. Обнови `Main`: создай `UserRowMapper` и передай его в DAO.
-5. Проверь, что всё компилируется и работает (через IDE — Maven/PG у меня в окружении недоступны).
-
-Подсказки (открывай по одной, если застрял):
-- <details>Сигнатура DAO: `public UserJdbcDao(DataSource dataSource, RowMapper<User> rowMapper)`.</details>
-- <details>В `selectAll` внутри `while` теперь просто `users.add(rowMapper.mapRow(resultSet));`.</details>
-- <details>Пакет `mapping` — чтобы позже туда же лечь `EntityMetadata`, `FieldMetadata` и прочему. Не обязательно, но логично.</details>
-
-## 5. Code Review
-
-Жду твой код — разберу архитектуру, а не null-проверки.
-
-## 6. Вопросы (ответь до перехода дальше)
-
-1. Почему `RowMapper` не должен вызывать `rs.next()`? Что конкретно сломается?
-2. В чём разница между «DAO знает про `User`» и «DAO знает про `RowMapper<User>`»? Что именно мы развязали?
-3. Если завтра появится `Order` с полем `User` (join), как переиспользовать `UserRowMapper`? Опиши словами, код не нужен.
-4. Почему `mapRow` объявляет `throws SQLException`, а не ловит её внутри?
-5. `RowMapper` — это про SQL или про объекты? Сформулируй одной фразой, за что он отвечает.
-
-## 7. Связь с Hibernate
-
-В Hibernate эту роль играет `org.hibernate.persister.entity.EntityPersister` (в частности `SingleTableEntityPersister`)
-вместе с `org.hibernate.loader.entity.EntityLoader`:
-
-- `EntityLoader` выполняет SQL и двигает `ResultSet`;
-- `EntityPersister.hydrate(...)` — это и есть «row mapper»: берёт текущую строку и заполняет состояние сущности
-  (`EntityEntry`), включая обработку типов, ленивых полей, дискриминаторов, вторичных таблиц;
-- в отличие от твоего `RowMapper`, `hydrate` не создаёт объект «с нуля» каждый раз — он сначала спрашивает
-  Persistence Context (Identity Map): «а такой entity key уже есть?» — и если да, возвращает существующий экземпляр.
-
-То есть твой `RowMapper` — это упрощённый `hydrate` без кэша первого уровня. Мы к этому вернёмся на этапе 7.
-
-## 8. Итог
-
-После M02 ты должен уметь объяснить:
-- зачем разделять «выполнение SQL» и «преобразование строки»;
-- почему `RowMapper` — стратегия, а не часть DAO;
-- кто владеет курсором `ResultSet` и почему;
-- как generic `T` даёт типобезопасность на уровне компиляции.
-
-Жду код + ответы на 5 вопросов.
-
----
-
-## 2026-12-02 — Ответы ученика на M02 + Code Review
-
-Ответы: (1) rs.next() двигает курсор, потеряем строку — верно; (2) «DAO не зависит от сущности» — половина правды;
-(3) «подставим Order вместо T и переопределим mapRow» — неверно, это новый маппер, а не переиспользование;
-(4) не задача маппера — верно; (5) маппинг полей таблицы на поля класса — верно по сути.
-
-Code Review: главная ошибка — raw type `RowMapper` + касты `(User)`, то есть выброшен весь смысл generic.
-Также нет `@Override`. Задано задание-фикс + 2 контрольных вопроса.
-
----
-
-## 2026-12-02 — Фикс принят, разбор контрольных вопросов, выдан M03
-
-Фикс сделан верно: `RowMapper<User>` в поле/конструкторе, касты убраны, `@Override` добавлен. Компилируется (javac, Java 21).
-
-Разбор:
-1. Ответ ушёл в «интерфейс нельзя инстанцировать» — не в этом дело. Проверено компилятором:
-   `error: incompatible types: RowMapper<Order> cannot be converted to RowMapper<User>`.
-   Причина — инвариантность generics. Преимущество: ошибка на компиляции, в месте ошибки, а не `ClassCastException` в проде.
-2. «Тихо берёт первый» — верно (JDBC `findColumn` ищет по метке слева направо). Но «потеряем» — неверно:
-   ничего не теряется, читается чужое значение → тихая порча данных без исключения.
-
-Выдан M03 — универсальный JDBC-исполнитель (`JdbcExecutor`), рефакторинг `UserJdbcDao`, второй entity `Order`
-для доказательства переиспользования. Ожидается код.
-# Общий лог (всё, что преподаватель пишет в чат)
-
----
-
-## 2026-12-02 — Старт, контекст, M02
-
-Изучил проект: `mini-hibernate`, Java 21, Maven, пакет `ru.bakht`.
-Есть `User`, `UserJdbcDao` (selectAll / selectById + приватный `mapRow`), `DataSourceProvider` (HikariCP, PG на 5433).
-M01 закрыт. Продолжаем с M02 — RowMapper<T>.
-
----
-
-# M02 — RowMapper<T> и разделение DAO / Mapping
-
-## 1. Проблема
-
-Сейчас у тебя `mapRow` живёт внутри `UserJdbcDao`. Пока сущность одна — нормально. Но представь реальный проект:
-
-- 30 таблиц → 30 DAO, и в каждом свой `mapRow`;
-- один и тот же `User` читается из `UserJdbcDao`, из `OrderJdbcDao` (join), из отчёта — и в трёх местах три копии маппинга;
-- меняется колонка `name` → `full_name` — правишь в N местах и молишься, что нашёл все;
-- тебе нужно протестировать маппинг отдельно от БД — а он прибит гвоздями к DAO и `ResultSet`.
-
-Плюс вторая проблема, менее очевидная: **DAO знает слишком много**. Он одновременно отвечает за:
-1. SQL и работу с `Connection`/`PreparedStatement`;
-2. преобразование строки в объект.
-
-Это две разные причины для изменения. Классический SRP-разрыв.
-
-## 2. Теория
-
-`RowMapper<T>` — это стратегия преобразования **одной текущей строки** `ResultSet` в объект `T`.
-
-```java
-public interface RowMapper<T> {
-    T mapRow(ResultSet rs) throws SQLException;
-}
-```
-
-Ключевые архитектурные моменты:
-
-- **Одна строка — один вызов.** `RowMapper` не двигает курсор (`rs.next()` делает DAO), не закрывает `ResultSet`,
-  не знает про `Connection`. Он видит только «сейчас курсор стоит на строке — сделай из неё объект».
-- **DAO больше не знает про поля сущности.** Он знает SQL и умеет: «выполнить запрос → для каждой строки вызвать mapper → собрать список».
-- **Маппинг становится переиспользуемым и тестируемым.** Один `UserRowMapper` используется всеми DAO, где встречается `User`.
-- **Типобезопасность через generic.** `RowMapper<User>` гарантирует, что `selectAll` вернёт `List<User>`, а не `List<Object>`.
-
-Почему именно `T`, а не `Object` + касты: generic-параметр протаскивается через сигнатуры DAO-методов,
-и компилятор ловит несоответствие на этапе компиляции, а не `ClassCastException` в рантайме.
-
-## 3. Внутреннее устройство
-
-Как это выглядит в виде потока вызовов:
-
-```
-UserJdbcDao.selectAll()
-  └─ connection.createStatement()
-  └─ statement.executeQuery(sql)          → ResultSet (курсор ДО первой строки)
-  └─ while (rs.next())                    → курсор на строке
-       └─ rowMapper.mapRow(rs)            → new User(...)
-  └─ try-with-resources закрывает rs, stmt, conn
-```
-
-Важно, кто чем владеет:
-- **DAO владеет жизненным циклом** `ResultSet` (открыть/закрыть, двигать курсор).
-- **RowMapper владеет только чтением колонок** текущей строки.
-
-Если mapper начнёт вызывать `rs.next()` — сломается цикл в DAO (ты «съешь» строку). Это самая частая ошибка
-при первом знакомстве с этим паттерном.
-
-Ещё момент: `mapRow` бросает `SQLException`. Это правильно — mapper не должен решать, как обрабатывать ошибку БД.
-Решение (обернуть в своё исключение, залогировать, пробросить) принимает слой выше — DAO/сервис.
-
-## 4. Практика (твоя задача)
-
-Сделай сам, не копируя готовое:
-
-1. Создай `ru.bakht.jdbc.mapping.RowMapper<T>` с единственным методом `T mapRow(ResultSet rs) throws SQLException`.
-2. Создай `ru.bakht.jdbc.mapping.UserRowMapper implements RowMapper<User>` — перенеси туда логику из `UserJdbcDao.mapRow`.
-3. Перепиши `UserJdbcDao`:
-   - конструктор принимает `DataSource` **и** `RowMapper<User>`;
-   - `selectAll()` и `selectById()` используют переданный mapper, а не свой приватный метод;
-   - приватный `mapRow` удали.
-4. Обнови `Main`: создай `UserRowMapper` и передай его в DAO.
-5. Проверь, что всё компилируется и работает (через IDE — Maven/PG у меня в окружении недоступны).
-
-Подсказки (открывай по одной, если застрял):
-- <details>Сигнатура DAO: `public UserJdbcDao(DataSource dataSource, RowMapper<User> rowMapper)`.</details>
-- <details>В `selectAll` внутри `while` теперь просто `users.add(rowMapper.mapRow(resultSet));`.</details>
-- <details>Пакет `mapping` — чтобы позже туда же лечь `EntityMetadata`, `FieldMetadata` и прочему. Не обязательно, но логично.</details>
-
-## 5. Code Review
-
-Жду твой код — разберу архитектуру, а не null-проверки.
-
-## 6. Вопросы (ответь до перехода дальше)
-
-1. Почему `RowMapper` не должен вызывать `rs.next()`? Что конкретно сломается?
-2. В чём разница между «DAO знает про `User`» и «DAO знает про `RowMapper<User>`»? Что именно мы развязали?
-3. Если завтра появится `Order` с полем `User` (join), как переиспользовать `UserRowMapper`? Опиши словами, код не нужен.
-4. Почему `mapRow` объявляет `throws SQLException`, а не ловит её внутри?
-5. `RowMapper` — это про SQL или про объекты? Сформулируй одной фразой, за что он отвечает.
-
-## 7. Связь с Hibernate
-
-В Hibernate эту роль играет `org.hibernate.persister.entity.EntityPersister` (в частности `SingleTableEntityPersister`)
-вместе с `org.hibernate.loader.entity.EntityLoader`:
-
-- `EntityLoader` выполняет SQL и двигает `ResultSet`;
-- `EntityPersister.hydrate(...)` — это и есть «row mapper»: берёт текущую строку и заполняет состояние сущности
-  (`EntityEntry`), включая обработку типов, ленивых полей, дискриминаторов, вторичных таблиц;
-- в отличие от твоего `RowMapper`, `hydrate` не создаёт объект «с нуля» каждый раз — он сначала спрашивает
-  Persistence Context (Identity Map): «а такой entity key уже есть?» — и если да, возвращает существующий экземпляр.
-
-То есть твой `RowMapper` — это упрощённый `hydrate` без кэша первого уровня. Мы к этому вернёмся на этапе 7.
-
-## 8. Итог
-
-После M02 ты должен уметь объяснить:
-- зачем разделять «выполнение SQL» и «преобразование строки»;
-- почему `RowMapper` — стратегия, а не часть DAO;
-- кто владеет курсором `ResultSet` и почему;
-- как generic `T` даёт типобезопасность на уровне компиляции.
-
-Жду код + ответы на 5 вопросов.
 
 ---
 
@@ -473,3 +196,377 @@ reflection per row, type erasure). Лучший результат за курс
 
 Выдан M05 — `FieldMetadata` / `EntityMetadata` / `MetadataRegistry` (кэш метаданных), `MetadataRowMapper`,
 восстановление `RowMapper.mapRow throws SQLException`, удаление `continue`.
+
+---
+
+## 2026-12-07 — M05 Code Review (прогон на БД + исходники Hibernate 6.1.6), выдан M06
+
+Прогнал код на `hiber-postgres` (5433) и сверил с исходниками Hibernate 6.1.6.
+
+Работает: абстракция `RowMapper` восстановлена, `continue` убран (missing column → SQLException), кэш метаданных
+работает (3 вызова get → 2 создания), `NamingStrategy` стал инстансом, `Order` с пустым конструктором.
+
+Найдено:
+- **Типобезопасность снова фиктивная**: `EntityMetadata` raw + `(T)` каст в `MetadataRowMapper`. Проверено:
+  `RowMapper<User> liar = new MetadataRowMapper<>(orderMd)` компилируется → `ClassCastException` в рантайме.
+  Фикс проверен: `EntityMetadata<T>` + `Constructor<T>` → ошибка на компиляции
+  (`inference variable T has incompatible equality constraints User2,Order2`).
+- **Кэш игнорирует NamingStrategy**: ключ только `Class`. Проверено: вторая стратегия → тот же инстанс,
+  колонка осталась `user_id`. Стратегия должна быть в конструкторе реестра (как `MetadataBuilder.applyPhysicalNamingStrategy`).
+- **`getDeclaredFields()` — не поля сущности**: `serialVersionUID` → колонка `serial_version_u_i_d` → SQLException;
+  `Child extends Base` → поле `id` потеряно (1 поле вместо 2); synthetic тоже попадут.
+  Hibernate: `ReflectionUtil.isProperty` (!static, !transient, !synthetic) + `getPropertyClosure()`.
+- **Нет слоя типов**: `rs.getObject` + `field.set` падает при несовпадении. Проверено:
+  `LocalDate ← java.sql.Date` → IllegalArgumentException; `Integer ← bigint` → IllegalArgumentException;
+  `int ← NULL` → IllegalArgumentException. Проверено, что `rs.getObject(col, Class)` не спасает:
+  int8→Integer FAIL, int4→int FAIL, numeric→Double FAIL, text→enum FAIL (драйвер не конвертирует).
+- Мелочи: println в конструкторе EntityMetadata; FieldMetadata mutable; `tableName` без геттера (мёртвый код);
+  цикл пакетов jdbc↔mapping; `Category→categorys`; `toLowerCase()` без `Locale.ROOT` (под tr_TR: `Invoice→ınvoices`);
+  `toColumnName` расходится с Hibernate (`userID→user_i_d` vs `userid`, `URL→_u_r_l` vs `url`).
+
+Выдан M06 — Metadata v2 (типизированная, immutable, фильтрация полей, иерархия, стратегия в реестре) +
+слой типов `TypeDescriptor<T>` / `TypeRegistry` (wrap), таблица `events` для проверки LocalDate/enum/BigDecimal/boolean.
+
+---
+
+# M05 — Code Review (полный текст)
+
+Прогнал твой код на живой БД (`hiber-postgres` на 5433 поднят) и на исходниках Hibernate 6.1.6.
+
+## Что стало правильно
+
+1. **Абстракция восстановлена.** `RowMapper.mapRow` снова `throws SQLException`, `JdbcExecutor` снова принимает `RowMapper<T>`, а не конкретный класс. Проверил компилятором — `UserRowMapper`/`OrderRowMapper` снова подставляются.
+2. **`continue` убран.** Проверил: `select id, name from users` → `SQLException: столбец age не найден в наборе ResultSet`. Тихая потеря данных закрыта.
+3. **Кэш работает.** В `Main` три вызова `registry.get(...)`, а `EntityMetadata` создаётся дважды (User, Order). Второй `get(Order.class)` вернул тот же инстанс.
+4. **`NamingStrategy` — инстанс, а не static.** Подменить теперь можно (но см. пункт 2 ниже — на деле нет).
+5. `Order` получил пустой конструктор.
+
+## Что сломано (по приоритету)
+
+### 1. Типобезопасность снова фиктивная — та же ошибка, что в M02
+
+`EntityMetadata` — raw-класс без параметра типа, а `MetadataRowMapper<T>` делает `(T) entityMetadata.getConstructor().newInstance()`.
+
+Проверил на реальном коде:
+
+```java
+RowMapper<User> liar = new MetadataRowMapper<>(orderMd);   // компилируется!
+```
+
+```
+compiled: MetadataRowMapper<User> over Order metadata
+ClassCastException: class ru.bakht.model.Order cannot be cast to class ru.bakht.model.User
+```
+
+Компилятор не может проверить связь «метаданные Order ↔ маппер User», потому что в конструкторе нет `T`. `(T)` — это unchecked-каст, который стирается в `Object`. Ровно то, за что мы боролись в M02: ошибка вылезает в рантайме, в чужом месте, а не на компиляции.
+
+Проверил, как это лечится (`EntityMetadata<T>` + `Constructor<T>` + `MetadataRowMapper<T>(EntityMetadata<T>)`):
+
+```
+ok: Order2
+error: incompatible types: cannot infer type arguments for MetadataRowMapper2<>
+  reason: inference variable T has incompatible equality constraints User2,Order2
+```
+
+Ошибка на компиляции, в месте ошибки. Это и есть смысл generic.
+
+### 2. Кэш игнорирует `NamingStrategy` — стратегия «замораживается» на первом вызове
+
+`get(Class, NamingStrategy)` кэширует по `Class`, а стратегия — аргумент метода. Проверил: подсунул вторую стратегию (UPPER_CASE) для `Order`:
+
+```
+same instance for different strategy: true
+column of userId = user_id        // а должно было стать USERID
+```
+
+То есть `NamingStrategy` в сигнатуре — ложь: она применяется только при первом создании. Плюс архитектурно: стратегия — это **конфигурация реестра**, а не параметр каждого запроса. Hibernate именно так и делает: `MetadataBuilder.applyPhysicalNamingStrategy(...)` — один раз при бутстрапе, дальше `Metadata` неизменяема.
+
+### 3. `getDeclaredFields()` — это не «поля сущности». Три причины
+
+Проверил все три:
+
+| Что | Результат |
+|---|---|
+| `private static final long serialVersionUID` | попало в метаданные → колонка `serial_version_u_i_d` → `SQLException: столбец не найден` |
+| `class Child extends Base` (`id` в `Base`) | `Child fields = 1`, поле `id` **потеряно** |
+| `synthetic` поля (внутренние классы, лямбды) | тоже попадут |
+
+Hibernate фильтрует: `!Modifier.isStatic`, `!Modifier.isTransient`, `!isSynthetic` (`ReflectionUtil.isProperty`), а наследование собирает через `getPropertyClosure()` = `superclass.getPropertyClosure() + getProperties()`.
+
+### 4. Нет слоя типов — `rs.getObject(col)` + `field.set` работает только при точном совпадении типов
+
+Это главная находка. Проверил на реальных данных:
+
+```
+LocalDate field  ← date        → IllegalArgumentException: Can not set java.time.LocalDate field ... to java.sql.Date
+Integer field    ← bigint      → IllegalArgumentException: Can not set java.lang.Integer field ... to java.lang.Long
+int field        ← NULL        → IllegalArgumentException: Can not set int field ... to null value
+```
+
+И проверил «очевидное» решение `rs.getObject(col, Class)` — драйвер **не конвертирует**, он только проверяет точное совпадение:
+
+```
+id (int8)  -> Long        = 1
+id (int8)  → Integer      FAIL: невозможно привести int8 к Integer
+age (int4) → int          FAIL: невозможно привести int4 к int
+total (numeric) → Double  FAIL
+created (date) → LocalDate = 2026-12-07   ← работает только потому, что PG-драйвер сам это умеет
+status (text) → enum      FAIL
+```
+
+Вывод: конвертацию делает **не драйвер, а ORM**. У Hibernate для этого отдельная подсистема типов, и без неё дальше (SQL Generator, bind параметров) идти нельзя.
+
+### 5. Мелочи, которые всё же про архитектуру
+
+- `EntityMetadata` печатает в `System.out` из конструктора — побочный эффект в конструкторе метаданных.
+- `FieldMetadata` — mutable (`private String fieldName` без `final`). Метаданные неизменяемы по природе: строятся один раз, читаются из многих потоков.
+- `tableName` вычисляется, но нигде не используется (геттера нет) — мёртвый код, понадобится в этапе 4.
+- Циклическая зависимость пакетов: `jdbc → mapping` (`NamingStrategy`, `RowMapper`) и `mapping → jdbc` (`EntityMetadata`). Метаданные — это не JDBC. Hibernate держит их в `org.hibernate.metamodel` / `org.hibernate.persister`, отдельно от `org.hibernate.engine.jdbc`.
+- `toTableName`: `Category → categorys`, `OrderItem → orderitems`. Наивное `+s` — это не правило, а соглашение. Hibernate по умолчанию **не плюрализует вообще** (`User → User`), а физическая стратегия даёт `user_profile`. Именно поэтому в реальных проектах пишут `@Table(name = "users")`.
+- `toLowerCase()` без `Locale.ROOT`. Проверил под турецкой локалью: `Invoice → ınvoices` (dotless i, codepoint 131). Hibernate пишет `toLowerCase(Locale.ROOT)`.
+- `toColumnName` расходится с Hibernate на аббревиатурах:
+
+```
+userID      student=user_i_d      hibernate=userid
+URL         student=_u_r_l        hibernate=url
+userNameX   student=user_name_x   hibernate=user_namex
+```
+
+Правило Hibernate: подчёркивание ставится только в позиции `lower → UPPER → lower`.
+
+---
+
+# M06 — Типы: Java-тип ↔ SQL-тип (Column Mapping)
+
+## 1. Проблема
+
+Твой маппер работает ровно до первого поля, чей Java-тип не совпадает с тем, что вернул драйвер. А в реальном проекте это **все** поля, кроме `Long`/`String`/`Integer`:
+
+- `LocalDate`, `LocalDateTime`, `Instant` — в PG это `date`/`timestamp`/`timestamptz`, драйвер отдаёт `java.sql.Date`/`Timestamp`;
+- `enum` — в БД `varchar`, драйвер отдаёт `String`;
+- `boolean` — в БД `bool`, но в Oracle/MySQL это `number(1)`;
+- `BigDecimal` vs `double` — `numeric` нельзя кастануть в `Double`;
+- примитивы — `int` не принимает `null`;
+- один и тот же Java-тип может лежать в разных SQL-типах (`String` → `varchar`, `text`, `char`, `clob`).
+
+Плюс обратная задача, которая ждёт в этапе 4: `PreparedStatement.setObject(i, value)` — там та же проблема, только в другую сторону.
+
+## 2. Теория
+
+Ключевая идея: **Java-типы и SQL-типы — два независимых пространства**. Между ними нужен явный слой перевода, а не `field.set(obj, rs.getObject(...))`.
+
+Hibernate формализует это тремя контрактами:
+
+```
+JavaType<T>   — знает Java-класс T и умеет wrap/unwrap
+JdbcType      — знает SQL-тип и умеет extract/bind через JDBC
+BasicType<T>  — пара (JavaType, JdbcType) + MutabilityPlan (для dirty checking!)
+```
+
+Два направления перевода:
+
+- **read**: `ResultSet` → сырое JDBC-значение → `JavaType.wrap(raw)` → `T`
+- **write**: `T` → `JavaType.unwrap(value, targetClass)` → `ValueBinder.bind(ps, index, value)`
+
+`wrap` — «приведи то, что дал драйвер, к моему Java-типу». `unwrap` — «приведи мой Java-тип к тому, что понимает JDBC». Это не одно и то же: `LocalDate → java.sql.Date` и `java.sql.Date → LocalDate` — разные методы с разной логикой.
+
+Почему не `rs.getObject(col, MyType.class)`: это **контракт драйвера**, а не ORM. Драйвер обязан конвертировать только то, что описано в JDBC spec, и PG-драйвер это делает очень буквально (проверено выше: `int8 → Integer` — отказ). ORM не может полагаться на то, что каждый драйвер умеет каждую пару.
+
+## 3. Внутреннее устройство
+
+Поток чтения одного поля в Hibernate 6.1.6 (проверено по исходникам):
+
+```
+JdbcValuesResultSetImpl.readCurrentRowValues()
+  └─ для каждого SqlSelection:
+       sqlSelection.getJdbcValueExtractor().extract(rs, index, session)
+         └─ BasicExtractor.extract(...)
+              ├─ doExtract(rs, index, options)                // rs.getLong / getString / getObject
+              ├─ if (value == null || rs.wasNull()) return null
+              └─ javaType.wrap(value, options)                // ← вот здесь магия
+
+AbstractEntityInitializer.initializeEntity(...)
+  ├─ extractConcreteTypeStateValues(...)   // assembler.assemble → готовые значения
+  └─ concreteDescriptor.setPropertyValues(entity, state)   // SetterFieldImpl / SetterMethodImpl
+```
+
+(В Hibernate 5 это была цепочка `BasicType.nullSafeGet` → `ValueExtractor.extract`; в 6.x `nullSafeGet` убран,
+остался `ValueExtractor`. Смысл тот же.)
+
+Три места, которые решают ровно твои три падения:
+
+**`IntegerJavaType.wrap`** (bigint → Integer):
+```java
+if (value instanceof Number) {
+    return ((Number) value).intValue();
+}
+```
+
+**`LocalDateJavaType.wrap`** (java.sql.Date → LocalDate):
+```java
+if (value instanceof Date) {
+    if (value instanceof java.sql.Date) {
+        return ((java.sql.Date) value).toLocalDate();
+    }
+    ...
+}
+```
+
+**`SetterFieldImpl.set`** (primitive + NULL):
+```java
+catch (Exception e) {
+    if (value == null && field.getType().isPrimitive()) {
+        throw new PropertyAccessException(e,
+            String.format("Null value was assigned to a property [%s.%s] of primitive type", ...));
+    }
+```
+
+Обрати внимание: `rs.wasNull()` проверяется **после** `getXxx`, потому что `getInt` на NULL возвращает `0` — отличить «0» от «NULL» можно только через `wasNull()`. Это причина, по которой Hibernate не использует `getObject` для примитивов.
+
+И более тонкая деталь, которую я проверил на PG-драйвере: `wasNull()` относится к **последнему** вызванному геттеру.
+
+```java
+// ПРАВИЛЬНО
+int v = rs.getInt("age");
+boolean wasNull = rs.wasNull();      // true для NULL, false для 0
+
+// НЕПРАВИЛЬНО — wasNull() уже про getLong("id")
+int v = rs.getInt("age");
+long id = rs.getLong("id");
+boolean wasNull = rs.wasNull();      // всегда false
+```
+
+Проверено: строки `(1, NULL)` и `(2, 0)` → в первом варианте `wasNull=true/false`, во втором `false/false`.
+Это ещё один аргумент за то, чтобы чтение одного поля было атомарным внутри `TypeDescriptor.read`,
+а не размазано по мапперу.
+
+Реестр типов — `BasicTypeRegistry`, ключ двойной: `Map<JdbcType, Map<JavaType<?>, BasicType<?>>>` плюс `Map<String, BasicType>` по именам (`"long"`, `"string"`, `"timestamp"`). Двойной ключ нужен потому, что один Java-тип может отображаться в разные SQL-типы (`String` → `varchar`/`text`/`char`).
+
+## 4. Практика
+
+Делай по шагам, каждый шаг проверяй запуском.
+
+### Шаг A. Починить метаданные
+
+1. `EntityMetadata<T>`:
+   - `Class<T> type`, `Constructor<T> constructor`, `String tableName`, `List<FieldMetadata> fields` — все `final`;
+   - геттеры `getType()`, `getTableName()`, `getConstructor()`, `getFields()`;
+   - убрать `System.out.println`;
+   - `NoSuchMethodException` → `IllegalStateException("Нет пустого конструктора у " + type.getName(), e)`.
+2. `FieldMetadata` — все поля `final`.
+3. Сбор полей:
+   - пропускать `Modifier.isStatic`, `Modifier.isTransient`, `field.isSynthetic()`;
+   - подниматься по иерархии: `for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass())` — сначала поля родителя, потом свои (порядок важен: так же, как в Hibernate `getPropertyClosure`).
+4. `MetadataRegistry`:
+   - `NamingStrategy` — в конструктор реестра, не в метод;
+   - `get(Class<T> type)` → `EntityMetadata<T>`, внутри `computeIfAbsent` + `@SuppressWarnings("unchecked")` **в одном месте** (это единственный unchecked-каст, и он безопасен, потому что ключ — тот же `Class<T>`);
+   - `HashMap` → `ConcurrentHashMap` (метаданные читаются из многих потоков).
+5. `MetadataRowMapper<T>` — конструктор `MetadataRowMapper(EntityMetadata<T>)`, каст `(T)` убрать совсем.
+6. `NamingStrategy`:
+   - `toLowerCase(Locale.ROOT)`;
+   - `toColumnName` — алгоритм Hibernate: подчёркивание только при `lower → UPPER → lower`;
+   - `toTableName` — оставь плюрализацию (у тебя такая БД), но добавь комментарий, что это твоё соглашение, а не правило Hibernate.
+
+### Шаг B. Слой типов
+
+```java
+public interface TypeDescriptor<T> {
+    Class<T> getJavaType();
+    T read(ResultSet rs, String column) throws SQLException;   // JDBC → T
+    // bind(...) сделаем в этапе 4, когда дойдём до генерации SQL
+}
+```
+
+Реализации — минимум: `Long`, `Integer`, `String`, `BigDecimal`, `Boolean`, `LocalDate`, `LocalDateTime`, `enum`.
+
+Требования к `read`:
+- `Object raw = rs.getObject(column);`
+- `if (raw == null) return null;` — и **здесь же** решать проблему примитива (см. шаг C);
+- дальше `wrap(raw)` — приведение к `T` с внятной ошибкой, если тип неожиданный.
+
+`TypeRegistry`:
+- `Map<Class<?>, TypeDescriptor<?>>`;
+- `get(Class<?> javaType)` — ищет по точному классу, потом по примитиву (`int.class → Integer`), потом по `isEnum()`;
+- если не нашёл — **не** возвращать null и **не** молча пропускать: бросить `IllegalStateException("Нет TypeDescriptor для " + javaType)`. Это то же правило, что мы ввели в M05: лучше упасть, чем тихо получить null.
+
+### Шаг C. Примитивы
+
+`Field.set(obj, null)` на `int` даёт `IllegalArgumentException` без контекста. Нужно своё исключение с именем поля и сущности — как `PropertyAccessException` в Hibernate. Реши сам, где это проверять: в `TypeDescriptor` (он знает `getJavaType()`) или в маппере (он знает `FieldMetadata`). Обоснуй выбор в ответе.
+
+### Шаг D. Проверка на реальных данных
+
+Создай таблицу и сущность, где есть все проблемные типы:
+
+```sql
+create table events(
+    id bigint primary key,
+    name varchar(100),
+    event_date date,
+    status varchar(20),
+    amount numeric(10,2),
+    active boolean
+);
+insert into events values (1, 'demo', date '2026-12-07', 'PAID', 10.50, true);
+insert into events values (2, 'nulls', null, null, null, null);
+```
+
+```java
+public class Event {
+    private Long id;
+    private String name;
+    private LocalDate eventDate;
+    private Status status;        // enum NEW, PAID
+    private BigDecimal amount;
+    private boolean active;       // примитив!
+    // пустой конструктор, геттеры/сеттеры, toString
+}
+```
+
+Проверь: `selectAll()` возвращает оба объекта, у второго `eventDate/status/amount == null`, а `active` — либо `false`, либо твоё внятное исключение (реши, что правильнее, и обоснуй).
+
+Подсказки (по одной):
+- <details>В `TypeRegistry.get` примитив ищется так: `if (javaType.isPrimitive()) return get(wrapperOf(javaType));` — или проще `Map.of(int.class, Integer.class, long.class, Long.class, ...)`.</details>
+- <details>`enum`-дескриптор: `Enum.valueOf((Class) javaType, raw.toString())`. Каст неизбежен — `Class<?>` не даёт `valueOf`; это место заслуживает `@SuppressWarnings`.</details>
+- <details>Порядок полей при наследовании: сначала `superclass`, потом свои — иначе в `INSERT` колонки поедут не в том порядке, что в Hibernate.</details>
+- <details>`computeIfAbsent` с generic: `(EntityMetadata<T>) cache.computeIfAbsent(type, EntityMetadata::new)` — каст безопасен, потому что `type` — это `Class<T>`.</details>
+
+## 5. Code Review
+
+Присылай: `EntityMetadata`, `FieldMetadata`, `MetadataRegistry`, `MetadataRowMapper`, `NamingStrategy`, `TypeDescriptor` + реализации, `TypeRegistry`, `Event`, вывод `Main` на таблице `events`. Разберу архитектуру и прогоню на БД.
+
+## 6. Вопросы (ответь до перехода дальше)
+
+1. Почему `MetadataRowMapper<T>` с кастом `(T)` — это та же ошибка, что raw `RowMapper` в M02? Что конкретно компилятор не может проверить и почему?
+2. Кэш по `Class` + `NamingStrategy` в аргументе метода — в чём противоречие? Где стратегия должна жить и почему?
+3. Три причины, почему `getDeclaredFields()` — не «поля сущности». Что из этого сломается на проде тихо, а что громко?
+4. Почему `rs.getObject(col, LocalDate.class)` не решает проблему конвертации? Кто по контракту отвечает за конвертацию — драйвер или ORM?
+5. `int` + NULL в БД: почему это не «мелкая ошибка про null», а сигнал о необходимости слоя типов? Что делает Hibernate и почему именно так?
+
+## 7. Связь с Hibernate
+
+| Твой класс | Hibernate |
+|---|---|
+| `EntityMetadata<T>` | `org.hibernate.metamodel.mapping.EntityMappingType` + `org.hibernate.persister.entity.AbstractEntityPersister` |
+| `FieldMetadata` | `org.hibernate.mapping.Property` (`getColumns()`, `getValue()`) |
+| `MetadataRegistry` | `SessionFactoryImpl` — кэширует «скомпилированные» `EntityPersister` на всё время жизни фабрики |
+| `TypeDescriptor<T>` | `org.hibernate.type.descriptor.java.JavaType<T>` (`wrap`/`unwrap`) + `org.hibernate.type.descriptor.jdbc.JdbcType` (`getExtractor`/`getBinder`) |
+| `TypeRegistry` | `org.hibernate.type.BasicTypeRegistry` |
+| `MetadataRowMapper` | `AbstractEntityInitializer.initializeEntity(...)` (Hibernate 6) / `EntityPersister.hydrate(...)` (Hibernate 5) + `PojoInstantiator.instantiate()` |
+| `NamingStrategy` | `ImplicitNamingStrategy` (логические имена) + `PhysicalNamingStrategy` (имена в БД) |
+
+Важное различие, которое стоит запомнить сразу: у Hibernate **две** стратегии имён, а не одна. `ImplicitNamingStrategy` решает, как называется сущность/колонка в модели (`User` → `User`), `PhysicalNamingStrategy` — как это ложится в БД (`User` → `user` или `users`). У тебя сейчас одна на оба случая — это нормально для мини-ORM, но знать про разделение надо.
+
+## 8. Итог
+
+После M06 ты должен уметь объяснить:
+
+- почему Java-типы и SQL-типы — разные пространства и зачем между ними явный слой;
+- что делают `wrap` и `unwrap` и почему это не одно и то же;
+- почему `rs.getObject(col, Class)` — не решение;
+- почему `rs.wasNull()` нужен именно после `getXxx`, а не вместо;
+- почему метаданные должны быть типизированы (`EntityMetadata<T>`), неизменяемы и собираться один раз;
+- почему `getDeclaredFields()` недостаточно (static / synthetic / иерархия).
+
+---
+
+Жду код + ответы на 5 вопросов.

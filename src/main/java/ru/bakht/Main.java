@@ -1,11 +1,13 @@
 package ru.bakht;
 
 import ru.bakht.jdbc.DataSourceProvider;
+import ru.bakht.jdbc.EntityMetadata;
 import ru.bakht.jdbc.JdbcExecutor;
+import ru.bakht.jdbc.MetadataRegistry;
 import ru.bakht.jdbc.OrderJdbcDao;
 import ru.bakht.jdbc.UserJdbcDao;
+import ru.bakht.mapping.MetadataRowMapper;
 import ru.bakht.mapping.NamingStrategy;
-import ru.bakht.mapping.ReflectiveRowMapper;
 import ru.bakht.mapping.RowMapper;
 import ru.bakht.model.Order;
 import ru.bakht.model.User;
@@ -18,15 +20,26 @@ public class Main {
 
     public static void main(String[] args) throws SQLException {
         NamingStrategy namingStrategy = new NamingStrategy();
-        RowMapper<User> userRowMapper = new ReflectiveRowMapper<>(User.class, namingStrategy);
+        MetadataRegistry metadataRegistry = new MetadataRegistry(namingStrategy);
         JdbcExecutor jdbcExecutor = new JdbcExecutor(DataSourceProvider.getDataSource());
+
+        EntityMetadata<User> userEntityMetadata = metadataRegistry.get(User.class);
+        RowMapper<User> userRowMapper = new MetadataRowMapper<>(userEntityMetadata);
         UserJdbcDao userJdbcDao = new UserJdbcDao(jdbcExecutor, userRowMapper);
 
-        RowMapper<Order> orderRowMapper = new ReflectiveRowMapper<>(Order.class, namingStrategy);
+        EntityMetadata<Order> orderEntityMetadata = metadataRegistry.get(Order.class);
+        RowMapper<Order> orderRowMapper = new MetadataRowMapper<>(orderEntityMetadata);
         OrderJdbcDao orderJdbcDao = new OrderJdbcDao(jdbcExecutor, orderRowMapper);
 
         List<Order> orders = orderJdbcDao.selectAll();
         System.out.println("Все ордеры:" + orders);
+
+        EntityMetadata<Order> entityMetadata2 = metadataRegistry.get(Order.class);
+        RowMapper<Order> orderRowMapper2 = new MetadataRowMapper<>(entityMetadata2);
+        OrderJdbcDao orderJdbcDao2 = new OrderJdbcDao(jdbcExecutor, orderRowMapper2);
+
+        List<Order> orders2 = orderJdbcDao2.selectAll();
+        System.out.println("Все ордеры:" + orders2);
 
         Long orderId = 1L;
         Order orderById = orderJdbcDao.selectById(orderId)

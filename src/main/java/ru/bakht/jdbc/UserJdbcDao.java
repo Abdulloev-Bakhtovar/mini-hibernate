@@ -1,6 +1,5 @@
 package ru.bakht.jdbc;
 
-import ru.bakht.mapping.ReflectiveRowMapper;
 import ru.bakht.mapping.RowMapper;
 import ru.bakht.model.User;
 
@@ -25,7 +24,7 @@ public class UserJdbcDao {
 
     public Optional<User> selectById(Long id) throws SQLException {
         final String SELECT_ALL_BY_ID = "select id, name, age from users where id = ?";
-        return jdbcExecutor.querySingle(SELECT_ALL_BY_ID,rowMapper, id);
+        return jdbcExecutor.querySingle(SELECT_ALL_BY_ID, rowMapper, id);
     }
 
     public int add(Long id, String name, Integer age) throws SQLException {
