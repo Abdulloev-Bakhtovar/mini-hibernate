@@ -4,7 +4,7 @@ import ru.bakht.mapping.NamingStrategy;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,6 +30,14 @@ public class EntityMetadata<T> {
         addFields(type, namingStrategy);
     }
 
+    public String getTableName() {
+        return tableName;
+    }
+
+    public Class<T> getType() {
+        return type;
+    }
+
     public List<FieldMetadata> getFields() {
         return List.copyOf(fields);
     }
@@ -39,16 +47,23 @@ public class EntityMetadata<T> {
     }
 
     private void addFields(Class<?> type, NamingStrategy namingStrategy) {
-        for(Field field : type.getDeclaredFields() ) {
-            field.setAccessible(true);
-            fields.add(
-                    new FieldMetadata(
-                            field.getName(),
-                            namingStrategy.toColumnName(field.getName()),
-                            field.getType(),
-                            field
-                    )
-            );
-        }
+        Class<?> current = type;
+        while (current != null && current != Object.class) {
+            for (Field field : current.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())
+                        || field.isSynthetic()
+                        || Modifier.isTransient(field.getModifiers())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                fields.add(new FieldMetadata(
+                        field.getName(),
+                        namingStrategy.toColumnName(field.getName()),
+                        field.getType(),
+                        field
+                ));
+            }
+            current = current.getSuperclass();
+         }
     }
 }

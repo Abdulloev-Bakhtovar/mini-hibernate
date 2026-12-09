@@ -570,3 +570,450 @@ public class Event {
 ---
 
 Жду код + ответы на 5 вопросов.
+
+---
+
+## 2026-12-07 — Ответы ученика на M06 (вопросы 1–5) + разбор
+
+Ответы (кратко): (1) `(T)` — unchecked cast, T стёрт, checkcast вставляется в точке вызова — ВЕРНО;
+(2) «NamingStrategy должно быть до кэша, иначе сломает кэш» — направление верное, неполно;
+(3) static + superclass, static → «громко» — 2 из 3, классификация static неверна;
+(4) «если rs.getObject, то орм» — НЕВЕРНО; (5) «примитив не хранит null, Hibernate кидает ошибку» — поведение верно, причина нет.
+
+Проверки, сделанные преподавателем:
+- `javap -c` на `Mapper<T>.mapRow()`: `areturn` без `checkcast`. `liar.mapRow()` без присваивания → исключения нет.
+  `Object o = liar.mapRow()` / `sink(Object)` / `List<Object>.add` → **0 checkcast в байткоде**, ошибка не всплывает никогда.
+  `User u = liar.mapRow()` и `users.add(liar.mapRow())` → checkcast в call site (в `main`), не в маппере.
+  На реальном коде: `query()` вернул 2 объекта, `toString` списка напечатал `Order{...}` — ошибки нет; CCE только при `users.get(0)`.
+- static-поле с существующей колонкой → **ТИХО**: 3 объекта видят одно значение (`staticName=Sasha`), исключения нет.
+- transient-поле → **ТИХО** заполняется из БД (`name=Bakht`), Hibernate бы его пропустил.
+- superclass-поле → тихо теряется (проверено ранее: 1 поле вместо 2).
+- `rs.getObject(col, Class)` на PG: int8→Integer FAIL, int4→int FAIL, numeric→Double FAIL, text→enum FAIL,
+  **timestamptz→Instant FAIL** и **timestamp→Instant FAIL** (хотя JDBC 4.2 требует поддержки).
+- Hibernate `InstantJdbcType.getExtractor`: `try { rs.getObject(pos, Instant.class) } catch (SQLException|AbstractMethodError) { rs.getTimestamp(pos) }`
+  — getObject(Class) только как быстрый путь с fallback.
+
+Разбор: п.1 принят (+нюанс «проверка может не произойти никогда»; raw type видимо небезопасен, `(T)` — невидимо).
+п.2 — противоречие: сигнатура обещает per-call, кэш делает per-first-call; два варианта (стратегия в конструкторе реестра
+vs в ключе кэша); Hibernate выбрал A, потому что метаданные — единственное описание сущности, иначе ломаются Identity Map (7),
+SQL Generator (4), Dirty Checking (8).
+п.3 — «громко/тихо» зависит не от модификатора, а от наличия колонки в ResultSet; худший случай static+колонка есть.
+п.4 — конвертация на ORM (`javaType.wrap`), `getObject(Class)` — контракт драйвера, не гарантия.
+п.5 — fail fast вместо подстановки 0 (0 — валидное значение → тихая порча); политика уровня типа, а не if в маппере;
+`PrimitiveJavaType.getPrimitiveClass()` живёт в дескрипторе.
+
+Задание: переформулировать п.2–5 (по 2–3 предложения), затем прислать код M06.
+
+---
+
+## 2026-12-07 — M06 Code Review (прогон на БД + байткод + Hibernate 6.1.6), выдан M07
+
+Работает: `EntityMetadata<T>` + `Constructor<T>` → типобезопасность восстановлена (проверено компилятором:
+`inference variable T has incompatible equality constraints User,Order`); `NamingStrategy` в конструкторе реестра (вариант A);
+`TypeRegistry` (примитив→wrapper, enum, fail-fast); `Event` читается целиком (LocalDate/enum/BigDecimal/boolean).
+
+Найдено:
+- **`BooleanTypeDescriptor` возвращает `false` на NULL** — тихая порча + противоречие с `int` (тот падает).
+  Проверено: `boolean active` + NULL → `active=false` без исключения; `int age` + NULL → IllegalArgumentException.
+  Hibernate: `BooleanJavaType.wrap(null)` → null, решение о примитиве — в `SetterFieldImpl` (одно место, с именем поля).
+- **Фильтр static/transient/synthetic в маппере, а не в метаданных.** Проверено: `EntityMetadata` для класса с
+  `serialVersionUID` содержит 3 поля, включая `serial_version_u_i_d`. SQL Generator (этап 4) сгенерирует INSERT с этой колонкой.
+- **Наследование не поддерживается**: `Child extends Base` → 1 поле (`name`), `id` потерян тихо.
+- **`MetadataRegistry` — HashMap + check-then-put.** Проверено: 16 потоков × 2000 put → 91/100 раундов с потерями
+  (134424 вместо 160000); 108/200 раундов с дубликатами `EntityMetadata` на один класс.
+- **`TypeDescriptor` только `wrap(Object)`** — `rs.getObject` снова в маппере; `wasNull()` недоступен; `bind` негде разместить.
+- **Нет PK** (`getPrimaryKey()`), **нет `getTableName()`** (tableName — мёртвый код).
+- `select *` в `EventJdbcDao` (работает, но Hibernate никогда так не делает).
+- Мелочи (пропущены по просьбе ученика): println в конструкторе и в маппере на каждое поле каждой строки;
+  `toLowerCase()` без `Locale.ROOT`; дублирующий импорт в `EventJdbcDao`.
+
+Проверки для M07 (сделаны преподавателем):
+- `RETURN_GENERATED_KEYS`: executeUpdate=1, getGeneratedKeys → 1.
+- `insert ... returning id`: executeQuery → 2; **executeUpdate на returning → PSQLException «нечего возвращать»**.
+- batch + RETURN_GENERATED_KEYS: `executeBatch -> [1,1,1]`, ключи 1,2,3 по порядку.
+- `setObject(enum)` → FAIL «не удалось определить SQL-тип»; `setObject(LocalDate/BigDecimal/Boolean)` → OK.
+- `setObject(i, null)` в INSERT → OK; `where ? is null` → «could not determine data type of parameter $1».
+- Производительность: `getFields()` (List.copyOf на каждый вызов) в маппере — ~10% на 200k строк (не критично).
+
+Выдан M07 — SQL Generator, часть 1: INSERT + SELECT BY ID + Generated Keys.
+Шаг A (обязательные фиксы): фильтр в метаданные, иерархия, `getTableName()`, `@Id` → `getPrimaryKey()`,
+ConcurrentHashMap, `BooleanTypeDescriptor` null→null, `TypeDescriptor.read/bind`, маппер через `read`.
+Шаг B: `SqlGenerator` (insert/selectById/selectAll, явный список колонок, кэш SQL).
+Шаг C: `JdbcExecutor.insert` с RETURN_GENERATED_KEYS.
+
+---
+
+# M06 — Code Review (полный текст)
+
+Прогнал код на живой БД, на байткоде и на исходниках Hibernate.
+
+## Что сделано правильно
+
+1. **Типобезопасность восстановлена по-настоящему.** Проверил компилятором:
+   ```
+   MetadataRowMapper<User> bad = new MetadataRowMapper<>(orderMd, types);
+   error: incompatible types: cannot infer type arguments for MetadataRowMapper<>
+     reason: inference variable T has incompatible equality constraints User,Order
+   ```
+   Ошибка на компиляции, в месте ошибки. `(T)` больше нет.
+
+2. **`NamingStrategy` в конструкторе реестра** — вариант A, как в Hibernate. Правильно.
+
+3. **`TypeRegistry`**: примитив → wrapper, enum через `isEnum()`, fail-fast на неизвестном типе. Всё как надо.
+
+4. **`Event` читается целиком:**
+   ```
+   Event{id=1, name='demo', eventDate=2026-12-07, status=PAID, amount=10.50, active=true}
+   Event{id=2, name='nulls', eventDate=null, status=null, amount=null, active=false}
+   ```
+   `LocalDate`, `enum`, `BigDecimal` — работают.
+
+## Что сломано (по приоритету)
+
+### 1. `BooleanTypeDescriptor` возвращает `false` на NULL — тихая порча данных, и она противоречит `int`
+
+Проверил:
+
+```
+=== boolean (примитив) + NULL в БД ===
+  PrimBool{id=2, active=false}   <-- ТИХО стало false
+
+=== int (примитив) + NULL в БД ===
+  IllegalArgumentException: Can not set int field PrimInt.age to null value
+```
+
+Один и тот же вопрос — «что делать, если в БД NULL, а поле примитивное» — получает **два разных ответа в двух разных местах**. `boolean` молча врёт, `int` падает.
+
+Это ровно то, что слой типов должен был устранить. Теперь у тебя политика размазана: часть в `BooleanTypeDescriptor`, часть в `Field.set`. Добавишь `double`, `long`, `char` — будет четыре разных поведения.
+
+Hibernate решает это в одном месте:
+
+```java
+// BooleanJavaType.wrap
+if (value == null) return null;          // тип НЕ решает за тебя
+
+// SetterFieldImpl.set — единственное место, где решается судьба примитива
+if (value == null && field.getType().isPrimitive()) {
+    throw new PropertyAccessException(e,
+        "Null value was assigned to a property [%s.%s] of primitive type", ...);
+}
+```
+
+Правило: **`wrap(null)` всегда возвращает `null`**. Что делать с `null` для примитива — решает один код в одном месте, с именем поля в сообщении.
+
+### 2. Фильтр static/transient/synthetic — в маппере, а не в метаданных
+
+Проверил:
+
+```
+полей в EntityMetadata: 3
+  serialVersionUID -> serial_version_u_i_d
+  id -> id
+  name -> name
+```
+
+`continue` в маппере спасает **чтение**. Но в этапе 4 SQL Generator будет идти по `getFields()` и генерировать:
+
+```sql
+insert into withstatics (serial_version_u_i_d, id, name) values (?, ?, ?)
+```
+
+Маппер тут ни при чём. Метаданные — единственный источник истины о том, «что является полем сущности», и они врут.
+
+Hibernate фильтрует **при построении метаданных** (`ReflectionUtil.isProperty`: `!static`, `!transient`, `!synthetic`), поэтому в `EntityMetadata` таких полей просто нет.
+
+### 3. Наследование не поддерживается
+
+```
+=== наследование ===
+  полей в метаданных: 1
+    name
+```
+
+`Child extends Base` → поле `id` из `Base` потеряно **тихо**. Проверял в M05, не исправлено.
+
+### 4. `MetadataRegistry` — `HashMap` + check-then-put без синхронизации
+
+Проверил на 16 потоках:
+
+```
+раундов с потерянными записями: 91 / 100     (HashMap: 134424 вместо 160000)
+раундов с дубликатами метаданных: 108 / 200  (два EntityMetadata на один класс)
+```
+
+Два `EntityMetadata` на один класс — это два разных кэша конструкторов, а на этапе 7 — два разных Identity Map. Одна сущность будет существовать в двух экземплярах. `ConcurrentHashMap` + `computeIfAbsent`.
+
+### 5. `TypeDescriptor` умеет только `wrap(Object)` — JDBC снова протёк в маппер
+
+```java
+Object value = resultSet.getObject(fm.getColumnName());   // ← JDBC опять в маппере
+fm.getField().set(obj, typeDescriptor.wrap(value));
+```
+
+Мы в M02 убирали знание о `ResultSet` из DAO. Теперь оно вернулось в маппер. Последствия:
+
+- `wasNull()` использовать невозможно (а он нужен для `getInt`-стиля чтения);
+- в этапе 4 понадобится обратная операция (`bind`), и её негде разместить;
+- маппер знает и про `ResultSet`, и про `Field`, и про `TypeRegistry` — три причины для изменения.
+
+### 6. Нет понятия первичного ключа
+
+```
+User fields: [id, name, age]
+=> нет понятия PK: SQL Generator не сможет построить where id = ?
+```
+
+Этап 4 без этого не начинается: `selectById`, `update`, `delete` — все требуют `where <pk> = ?`.
+
+### 7. `tableName` вычисляется, но недоступен
+
+Геттера `getTableName()` нет. Мёртвый код, и SQL Generator не может получить имя таблицы.
+
+### 8. `select *` в `EventJdbcDao`
+
+Работает (проверил: лишняя колонка игнорируется), но: при join будет неоднозначность, при изменении схемы тихо меняется набор данных, а lazy loading (этап 11) требует явного списка колонок. Hibernate **никогда** не пишет `select *`.
+
+### 9. Мелочи (пропускаю по твоей просьбе, но фиксирую)
+
+`println` в конструкторе `EntityMetadata` и в маппере на каждое поле каждой строки (проверил: 5 строк → 5 строк спама); `NamingStrategy.toLowerCase()` без `Locale.ROOT`; дублирующий импорт в `EventJdbcDao`.
+
+---
+
+# M07 — SQL Generator (этап 4, часть 1: INSERT + SELECT BY ID + Generated Keys)
+
+## 1. Проблема
+
+Сейчас SQL живёт в DAO:
+
+```java
+public List<Event> selectAll() {
+    final String SELECT_ALL = "select * from events";
+    ...
+}
+```
+
+Три проблемы:
+
+1. **SQL знает про сущность, но не наоборот.** Добавил поле в `Event` — забыл добавить колонку в SQL. Компилятор молчит, падает в рантайме.
+2. **SQL дублируется.** `select id, name, age from users` есть в `selectAll` и в `selectById`. Пять DAO — пять копий.
+3. **SQL нельзя сгенерировать из метаданных**, потому что метаданные неполные: нет PK, нет `getTableName()`, в них мусорные поля.
+
+## 2. Теория
+
+Ключевая идея: **SQL — это чистая функция от метаданных, а не от данных.**
+
+```
+EntityMetadata  →  SqlGenerator  →  "insert into events (id, name, ...) values (?, ?, ...)"
+```
+
+Из этого следуют три вывода:
+
+**Вывод 1. SQL генерируется один раз.** Метаданные неизменяемы, значит SQL для `Event` всегда один и тот же. Генерировать его на каждый вызов — тратить CPU на то, что не меняется. Hibernate делает именно так:
+
+```java
+// AbstractEntityPersister.doLateInit() — вызывается один раз при бутстрапе
+sqlInsertStrings[j] = generateInsertString( getPropertyInsertability(), j );
+sqlUpdateStrings[j] = generateUpdateString( getPropertyUpdateability(), j, false );
+sqlDeleteStrings[j] = generateDeleteString( j, true );
+```
+
+**Вывод 2. Порядок `?` — это контракт.** В SQL `values (?, ?, ?)` порядок параметров задаётся порядком колонок. `setXxx(1, ...)` должен соответствовать первой колонке. Ошибся в порядке — данные поехали в чужие колонки, и никакого исключения не будет (если типы совпали). Это самая частая ошибка при написании SQL-генератора.
+
+Поэтому генератор должен возвращать **не строку, а пару**: SQL + порядок полей.
+
+**Вывод 3. `insert` и `select` — разные операции JDBC.**
+
+| Операция | Метод | Возвращает |
+|---|---|---|
+| `insert` без returning | `executeUpdate()` | `int` (кол-во строк) |
+| `insert ... returning id` | `executeQuery()` | `ResultSet` |
+| `insert` + `RETURN_GENERATED_KEYS` | `executeUpdate()` + `getGeneratedKeys()` | `int` + `ResultSet` |
+
+Проверил на PG 16:
+
+```
+=== RETURN_GENERATED_KEYS ===
+  executeUpdate = 1
+  generated key = 1
+
+=== insert ... returning ===
+  returning id = 2
+
+=== executeUpdate на RETURNING ===
+  PSQLException: нечего возвращать, если не запрос
+```
+
+`executeUpdate` на `returning` падает. Это неочевидно и на этом легко застрять.
+
+**Generated keys и batch.** Проверил: `addBatch` + `executeBatch` + `getGeneratedKeys` возвращает все ключи по порядку:
+
+```
+executeBatch -> [1, 1, 1]
+  key[1] = 1
+  key[2] = 2
+  key[3] = 3
+```
+
+Это понадобится позже, но знать стоит.
+
+## 3. Внутреннее устройство
+
+Как Hibernate строит INSERT (`org.hibernate.sql.Insert`):
+
+```java
+// AbstractEntityPersister.generateInsertString
+final Insert insert = createInsert().setTableName( getTableName( j ) );
+for ( int index = 0; index < attributeMappings.length; index++ ) {
+    if ( isPropertyOfTable( index, j ) && includeProperty[ index ] ) {
+        insert.addColumns( getPropertyColumnNames( index ), ... );
+    }
+}
+insert.addColumns( getKeyColumns( j ) );          // PK в конце
+return insert.toStatementString();
+```
+
+```java
+// org.hibernate.sql.Insert.toStatementString
+buf.append("insert into ").append(tableName);
+buf.append(" (");
+// колонки через запятую
+buf.append(") values (");
+// "?" через запятую — по одному на колонку
+buf.append(')');
+```
+
+Обрати внимание на `includeProperty[]` — это массив «какие поля включать». Он нужен для `@DynamicInsert`: если поле `null` и колонка имеет default, Hibernate может его не включать. По умолчанию — все insertable поля.
+
+Для SELECT by id — `org.hibernate.sql.SimpleSelect`:
+
+```java
+buf.append("select ");
+// список колонок (никогда не "*")
+buf.append(" from ").append(tableName);
+if (whereTokens.size() > 0) {
+    buf.append(" where ").append(toWhereClause());
+}
+```
+
+## 4. Практика
+
+### Шаг A. Починить метаданные (без этого SQL Generator не заработает)
+
+1. **`EntityMetadata`**:
+   - фильтр `static` / `transient` / `synthetic` — **сюда**, из маппера убрать;
+   - иерархия: `for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass())`, сначала родитель, потом свои;
+   - `getTableName()`;
+   - `getPrimaryKey()` → `FieldMetadata`;
+   - убрать `System.out.println`.
+
+2. **Первичный ключ.** `jakarta.persistence-api` уже в `pom.xml` — используй `@Id`:
+   ```java
+   public class Event {
+       @Id
+       private Long id;
+       ...
+   }
+   ```
+   `EntityMetadata` при построении ищет поле с `@Id`. Правила:
+   - нет `@Id` → `IllegalStateException("Нет @Id у " + type.getName())`;
+   - два `@Id` → `IllegalStateException`;
+   - `@Id` на static/transient → тоже ошибка (поле отфильтровано, но аннотация есть).
+
+3. **`MetadataRegistry`**: `ConcurrentHashMap` + `computeIfAbsent`.
+
+4. **`BooleanTypeDescriptor`**: `null → null`. Убрать `println`.
+
+5. **`TypeDescriptor<T>`** — добавить два метода:
+   ```java
+   T read(ResultSet rs, String column) throws SQLException;              // JDBC → T
+   void bind(PreparedStatement ps, int index, T value) throws SQLException;  // T → JDBC
+   ```
+   `read` внутри: `Object raw = rs.getObject(column); return wrap(raw);`
+   `bind` внутри: `ps.setObject(index, toJdbc(value));`
+   где `toJdbc` — обратное преобразование (`enum → name()`, `LocalDate → java.sql.Date` если нужно).
+
+   Проверил, что нужно: `setObject(enum)` падает —
+   ```
+   setObject(Status) FAIL: не удалось определить SQL-тип для класса Status
+   ```
+   а `setObject(LocalDate)`, `setObject(BigDecimal)`, `setObject(Boolean)` работают нативно.
+
+6. **`MetadataRowMapper`** — использовать `typeDescriptor.read(rs, columnName)`, убрать `rs.getObject` и фильтр.
+
+### Шаг B. SQL Generator
+
+```java
+public class SqlGenerator {
+    public String insert(EntityMetadata<?> md);        // insert into t (c1, c2) values (?, ?)
+    public String selectById(EntityMetadata<?> md);    // select c1, c2 from t where pk = ?
+    public String selectAll(EntityMetadata<?> md);     // select c1, c2 from t
+}
+```
+
+Требования:
+- **колонки — явным списком**, никогда `*`;
+- **порядок колонок = порядок полей в метаданных** (это контракт для `bind`);
+- **PK в `where`** — из `getPrimaryKey()`;
+- SQL генерируется **один раз** и кэшируется (где — реши сам: в `EntityMetadata` или в `SqlGenerator`; обоснуй).
+
+Подсказка: <details>Для кэша внутри `SqlGenerator` подойдёт `Map<Class<?>, String>` или `Map<EntityMetadata<?>, String>`. Второй вариант лучше: метаданные уже уникальны для класса.</details>
+
+### Шаг C. `JdbcExecutor` — вставка с generated keys
+
+```java
+public <T> T insert(String sql, EntityMetadata<T> md, T entity) throws SQLException;
+```
+
+- `prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)`;
+- `bind` всех полей **кроме PK** (PK генерирует БД);
+- `executeUpdate()`;
+- `getGeneratedKeys()` → взять первый ключ → `md.getPrimaryKey().getField().set(entity, key)`;
+- вернуть тот же `entity` с заполненным id.
+
+### Шаг D. Проверка
+
+1. `insert` нового `Event` → вернулся объект с id;
+2. `selectById(этот id)` → тот же объект;
+3. `selectAll()` → новый объект в списке;
+4. `Event` с `@Id` на `id` — SQL содержит `where id = ?`;
+5. класс без `@Id` → `IllegalStateException`.
+
+## 5. Code Review
+
+Присылай: `EntityMetadata`, `FieldMetadata`, `MetadataRegistry`, `MetadataRowMapper`, `TypeDescriptor` + реализации, `TypeRegistry`, `SqlGenerator`, `JdbcExecutor`, `Event` с `@Id`, вывод `Main`.
+
+## 6. Вопросы (ответь до перехода дальше)
+
+1. Почему SQL генерируется один раз, а не на каждый вызов? Что именно делает его «чистой функцией от метаданных»? Приведи контрпример, когда это перестаёт быть так.
+2. Почему генератор должен возвращать не только строку SQL, но и порядок полей? Что произойдёт, если порядок `?` не совпадёт с порядком `bind`?
+3. `insert ... returning id` и `RETURN_GENERATED_KEYS` — в чём разница на уровне JDBC-вызовов? Почему `executeUpdate` на `returning` падает?
+4. Почему фильтр static/transient/synthetic обязан быть в метаданных, а не в маппере? Что сломается в SQL Generator, если оставить как сейчас?
+5. Почему `wrap(null)` должен возвращать `null`, а не `false`/`0`? Где тогда решается судьба примитива, и почему именно там?
+
+## 7. Связь с Hibernate
+
+| Твой класс | Hibernate |
+|---|---|
+| `SqlGenerator` | `org.hibernate.sql.Insert` / `Update` / `Delete` / `SimpleSelect` + `AbstractEntityPersister.generateInsertString(...)` |
+| Кэш SQL | `AbstractEntityPersister.sqlInsertStrings` / `sqlUpdateStrings` / `sqlDeleteStrings` (заполняются в `doLateInit()`) |
+| `insert` с ключом | `org.hibernate.dialect.identity.GetGeneratedKeysDelegate` (`prepareStatement(sql, RETURN_GENERATED_KEYS)` + `getGeneratedKeys()`) |
+| `@Id` | `jakarta.persistence.Id` → `org.hibernate.mapping.Property` + `PersistentClass.getIdentifier()` |
+| `bind` | `org.hibernate.type.descriptor.ValueBinder` + `BasicBinder.doBind(...)` |
+| `read` | `org.hibernate.type.descriptor.ValueExtractor` + `BasicExtractor.doExtract(...)` |
+
+Важно: у Hibernate `bind` и `extract` — **разные** интерфейсы (`ValueBinder` / `ValueExtractor`), а не методы одного `TypeDescriptor`. Причина: они используются в разных местах (`dehydrate` при записи, `hydrate` при чтении) и могут иметь разные реализации для одного типа. У тебя пока один интерфейс — это нормально для мини-ORM, но знать про разделение надо.
+
+## 8. Итог
+
+После M07 ты должен уметь объяснить:
+
+- почему SQL — функция от метаданных и почему он кэшируется;
+- почему порядок `?` — это контракт между генератором и `bind`;
+- чем `RETURN_GENERATED_KEYS` отличается от `insert ... returning` на уровне JDBC;
+- почему фильтрация полей — обязанность метаданных, а не маппера;
+- почему `wrap(null)` возвращает `null` и где решается судьба примитива;
+- зачем нужен `@Id` и что произойдёт без него.
+
+---
+
+Жду код + ответы на 5 вопросов.

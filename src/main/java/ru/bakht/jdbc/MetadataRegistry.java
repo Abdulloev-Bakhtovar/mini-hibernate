@@ -4,26 +4,22 @@ import ru.bakht.mapping.NamingStrategy;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class MetadataRegistry {
 
-    @SuppressWarnings("rawtypes")
-    private final Map<Class<?>, EntityMetadata> metadataMap;
+    private final Map<Class<?>, EntityMetadata<?>> metadataMap = new ConcurrentHashMap<>();
     private final NamingStrategy namingStrategy;
 
     public MetadataRegistry(NamingStrategy namingStrategy) {
         this.namingStrategy = namingStrategy;
-        this.metadataMap = new HashMap<>();
     }
 
     @SuppressWarnings("unchecked")
     public <T> EntityMetadata<T> get(Class<T> clazz) {
-        if (metadataMap.containsKey(clazz)) {
-            return metadataMap.get(clazz);
-        }
-        EntityMetadata<T> entityMetadata = new EntityMetadata<>(clazz, namingStrategy);
-        metadataMap.put(clazz, entityMetadata);
-
-        return entityMetadata;
+        return (EntityMetadata<T>) metadataMap.computeIfAbsent(
+                clazz,
+                type -> new EntityMetadata<>(type, namingStrategy)
+        );
     }
 }

@@ -1,7 +1,6 @@
 package ru.bakht.model;
 
-public class User {
-    private Long id;
+public class User extends Base {
     private String name;
     private Integer age;
 

@@ -37,18 +37,25 @@ PostgreSQL (транзакции, уровни изоляции, MVCC, xmin/xmax
 - M03 — Универсальный `JdbcExecutor` (query / querySingle / update), второй entity `Order`. Принято.
 - M04 — Reflection: `NamingStrategy`, `ReflectiveRowMapper<T>`. Принято (с замечаниями).
 - M05 — `FieldMetadata` / `EntityMetadata` / `MetadataRegistry` / `MetadataRowMapper`. Code Review сделан (2026-12-07),
-  выдан M06. Код ученика ещё НЕ исправлен.
+  выдан M06. Код исправлен в M06.
+- M06 — Metadata v2 + слой типов. Код прислан и проверен (2026-12-07): типобезопасность ок, TypeRegistry ок, Event читается.
+  Остались дефекты: BooleanTypeDescriptor null→false (тихая порча), фильтр полей в маппере вместо метаданных,
+  нет иерархии, HashMap в реестре (гонки), нет PK/getTableName, TypeDescriptor без read/bind.
+  Выдан M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys).
 
 ## Текущее состояние кода (не закоммичено)
-Новые файлы: `jdbc/EntityMetadata`, `jdbc/FieldMetadata`, `jdbc/MetadataRegistry`, `mapping/MetadataRowMapper`.
-Изменены: `Main`, `UserJdbcDao`, `mapping/NamingStrategy` (+`toTableName`).
-Известные дефекты (см. M06): raw `EntityMetadata` + `(T)` каст; кэш игнорирует NamingStrategy; `getDeclaredFields()`
-без фильтра static/synthetic и без иерархии; нет слоя типов (LocalDate/enum/BigDecimal/примитив падают).
+Пакеты: `jdbc` (DataSourceProvider, JdbcExecutor, DAO, EntityMetadata, FieldMetadata, MetadataRegistry),
+`mapping` (RowMapper, NamingStrategy, MetadataRowMapper, ReflectiveRowMapper, User/OrderRowMapper @Deprecated),
+`mapping.type` (TypeDescriptor, TypeRegistry, 8 дескрипторов), `model` (User, Order, Event, StatusType).
+Таблицы: `users(id,name,age)`, `orders(id,user_id,total)`, `events(id,name,event_date,status,amount,active)`.
+Известные дефекты (см. M07 шаг A): BooleanTypeDescriptor null→false; фильтр static/transient/synthetic в маппере;
+нет иерархии; HashMap в MetadataRegistry; нет PK и getTableName; TypeDescriptor без read/bind; `select *` в EventJdbcDao.
 
 ## Не пройдено
-- M06 — Metadata v2 + слой типов (`TypeDescriptor<T>`, `TypeRegistry`). ВЫДАН, ожидается код + ответы на 5 вопросов.
-- Далее: SQL Generator (этап 4), EntityManager (5), Lifecycle (6), Persistence Context (7), Dirty Checking (8),
-  Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12), Hibernate Architecture (13), JPA (14), Spring Data JPA (15).
+- M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys). ВЫДАН, ожидается код + ответы на 5 вопросов.
+- Далее: SQL Generator ч.2 (UPDATE/DELETE/динамические условия), EntityManager (5), Lifecycle (6), Persistence Context (7),
+  Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12), Hibernate Architecture (13),
+  JPA (14), Spring Data JPA (15).
 
 ## Файлы истории
 - `history/00-progress.md` — эта сводка.

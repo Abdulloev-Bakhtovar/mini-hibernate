@@ -2,6 +2,7 @@ package ru.bakht;
 
 import ru.bakht.jdbc.DataSourceProvider;
 import ru.bakht.jdbc.EntityMetadata;
+import ru.bakht.jdbc.EventJdbcDao;
 import ru.bakht.jdbc.JdbcExecutor;
 import ru.bakht.jdbc.MetadataRegistry;
 import ru.bakht.jdbc.OrderJdbcDao;
@@ -9,12 +10,13 @@ import ru.bakht.jdbc.UserJdbcDao;
 import ru.bakht.mapping.MetadataRowMapper;
 import ru.bakht.mapping.NamingStrategy;
 import ru.bakht.mapping.RowMapper;
+import ru.bakht.mapping.type.java.TypeRegistry;
+import ru.bakht.model.Event;
 import ru.bakht.model.Order;
 import ru.bakht.model.User;
 
 import java.sql.SQLException;
 import java.util.List;
-import java.util.Random;
 
 public class Main {
 
@@ -22,24 +24,18 @@ public class Main {
         NamingStrategy namingStrategy = new NamingStrategy();
         MetadataRegistry metadataRegistry = new MetadataRegistry(namingStrategy);
         JdbcExecutor jdbcExecutor = new JdbcExecutor(DataSourceProvider.getDataSource());
+        TypeRegistry typeRegistry = new TypeRegistry();
 
         EntityMetadata<User> userEntityMetadata = metadataRegistry.get(User.class);
-        RowMapper<User> userRowMapper = new MetadataRowMapper<>(userEntityMetadata);
+        RowMapper<User> userRowMapper = new MetadataRowMapper<>(userEntityMetadata, typeRegistry);
         UserJdbcDao userJdbcDao = new UserJdbcDao(jdbcExecutor, userRowMapper);
 
         EntityMetadata<Order> orderEntityMetadata = metadataRegistry.get(Order.class);
-        RowMapper<Order> orderRowMapper = new MetadataRowMapper<>(orderEntityMetadata);
+        RowMapper<Order> orderRowMapper = new MetadataRowMapper<>(orderEntityMetadata, typeRegistry);
         OrderJdbcDao orderJdbcDao = new OrderJdbcDao(jdbcExecutor, orderRowMapper);
 
         List<Order> orders = orderJdbcDao.selectAll();
         System.out.println("Все ордеры:" + orders);
-
-        EntityMetadata<Order> entityMetadata2 = metadataRegistry.get(Order.class);
-        RowMapper<Order> orderRowMapper2 = new MetadataRowMapper<>(entityMetadata2);
-        OrderJdbcDao orderJdbcDao2 = new OrderJdbcDao(jdbcExecutor, orderRowMapper2);
-
-        List<Order> orders2 = orderJdbcDao2.selectAll();
-        System.out.println("Все ордеры:" + orders2);
 
         Long orderId = 1L;
         Order orderById = orderJdbcDao.selectById(orderId)
@@ -54,15 +50,21 @@ public class Main {
                 .orElseThrow(() -> new RuntimeException("Пользователь не найден по id=" + userId));
         System.out.println("Первый пользователь:" + userById);
 
-        final Long USER3_ID = new Random().nextLong(5,10000); // todo улучшит, так делать нельзя
+        /*final Long USER3_ID = new Random().nextLong(5,10000); // todo улучшит, так делать нельзя
         final String USER3_NAME = "Sasha";
         final int USER3_AGE = 20;
         int addedCount = userJdbcDao.add(USER3_ID, USER3_NAME, USER3_AGE);
-        System.out.println("Кол-во найденных пользователи: " + addedCount);
+        System.out.println("Кол-во найденных пользователи: " + addedCount);*/
 
         final String USER_NEW_NAME = "Bakht";
         userById.setName(USER_NEW_NAME);
         int updatedCount = userJdbcDao.update(userById);
         System.out.println("Кол-во найденных пользователи: " + updatedCount);
+
+        EntityMetadata<Event> eventEntityMetadata = metadataRegistry.get(Event.class);
+        RowMapper<Event> eventRowMapper = new MetadataRowMapper<>(eventEntityMetadata, typeRegistry);
+        EventJdbcDao eventJdbcDao = new EventJdbcDao(jdbcExecutor, eventRowMapper);
+        List<Event> events = eventJdbcDao.selectAll();
+        System.out.println("Все событии:" + events);
     }
 }

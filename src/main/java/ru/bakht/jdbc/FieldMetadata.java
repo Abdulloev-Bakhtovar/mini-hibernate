@@ -3,10 +3,10 @@ package ru.bakht.jdbc;
 import java.lang.reflect.Field;
 
 public class FieldMetadata {
-    private String fieldName;
-    private String columnName;
-    private Class<?> type;
-    private Field field;
+    private final String fieldName;
+    private final String columnName;
+    private final Class<?> type;
+    private final Field field;
 
     public FieldMetadata(String fieldName, String columnName, Class<?> type, Field field) {
         this.fieldName = fieldName;

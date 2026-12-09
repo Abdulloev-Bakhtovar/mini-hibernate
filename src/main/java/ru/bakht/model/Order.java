@@ -2,8 +2,7 @@ package ru.bakht.model;
 
 import java.math.BigDecimal;
 
-public class Order {
-    private Long id;
+public class Order extends Base {
     private Long userId;
     private BigDecimal total;
 

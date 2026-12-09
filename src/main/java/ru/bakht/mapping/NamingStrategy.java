@@ -21,6 +21,6 @@ public class NamingStrategy {
 
     // User → users
     public String toTableName(String simpleName) {
-        return simpleName.toLowerCase() + "s";
+        return simpleName.toLowerCase(Locale.ROOT) + "s";
     }
 }
