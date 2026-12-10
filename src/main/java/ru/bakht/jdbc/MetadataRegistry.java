@@ -2,7 +2,6 @@ package ru.bakht.jdbc;
 
 import ru.bakht.mapping.NamingStrategy;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -17,9 +16,6 @@ public class MetadataRegistry {
 
     @SuppressWarnings("unchecked")
     public <T> EntityMetadata<T> get(Class<T> clazz) {
-        return (EntityMetadata<T>) metadataMap.computeIfAbsent(
-                clazz,
-                type -> new EntityMetadata<>(type, namingStrategy)
-        );
+        return (EntityMetadata<T>) metadataMap.computeIfAbsent(clazz, type -> new EntityMetadata<>(type, namingStrategy));
     }
 }

@@ -2,8 +2,8 @@ package ru.bakht.mapping;
 
 import ru.bakht.jdbc.EntityMetadata;
 import ru.bakht.jdbc.FieldMetadata;
-import ru.bakht.mapping.type.java.TypeDescriptor;
-import ru.bakht.mapping.type.java.TypeRegistry;
+import ru.bakht.mapping.type.BasicType;
+import ru.bakht.mapping.type.BasicTypeRegistry;
 
 import java.lang.reflect.InvocationTargetException;
 import java.sql.ResultSet;
@@ -12,9 +12,9 @@ import java.sql.SQLException;
 public class MetadataRowMapper<T> implements RowMapper<T> {
 
     private final EntityMetadata<T> entityMetadata;
-    private final TypeRegistry registry;
+    private final BasicTypeRegistry registry;
 
-    public MetadataRowMapper(EntityMetadata<T> entityMetadata, TypeRegistry registry) {
+    public MetadataRowMapper(EntityMetadata<T> entityMetadata, BasicTypeRegistry registry) {
         this.entityMetadata = entityMetadata;
         this.registry = registry;
     }
@@ -28,10 +28,10 @@ public class MetadataRowMapper<T> implements RowMapper<T> {
             throw new RuntimeException(e);
         }
         for (FieldMetadata fm : entityMetadata.getFields()) {
-            TypeDescriptor<?> typeDescriptor = registry.get(fm.getType());
-            Object value =  resultSet.getObject(fm.getColumnName());
+            BasicType<?, ?> basicType = registry.get(fm.getType());
+            Object value = basicType.extract(resultSet, fm.getColumnName());
             try {
-                fm.getField().set(obj, typeDescriptor.wrap(value));
+                fm.getField().set(obj, value);
             } catch (IllegalAccessException e) {
                 throw new RuntimeException(e);
             }
