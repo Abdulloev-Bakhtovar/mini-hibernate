@@ -54,23 +54,24 @@ PostgreSQL (транзакции, уровни изоляции, MVCC, xmin/xmax
 Что работает: `User`/`Order` читаются и вставляются (identity PK), SQL генерируется из метаданных и кэшируется,
 generated keys пишутся в объект, фильтр static/transient/synthetic в метаданных, иерархия собирается.
 
-## Известные дефекты (M07-fix, ожидается код)
-A. Блокеры:
-1. `BasicTypeRegistry.get` не знает примитивов → `boolean.class` не найден → `Event` не читается/не вставляется.
-   `LocalDateTime` не зарегистрирован в фабрике.
-2. `@Id` не используется: PK ищется по имени `"id"`. `@Id` на `ticketId` → ошибка; `@Id` на static → тихо игнорируется;
-   два `@Id` → тихо первый; `@Id` на transient → неверное сообщение.
-3. `getGeneratedKeys` читается как `getObject(1)`: PG-драйвер делает `RETURNING *` → PK не первая колонка даёт чужое значение;
-   `serial`(int4) → `Integer` не влезает в `Long`-поле.
-4. `insert` всегда исключает PK → assigned id не работает (`events`, `notes`).
-5. Кэш SQL по `Class` игнорирует `NamingStrategy`.
-B. Архитектура: `JdbcExecutor.mapRow` дублирует `MetadataRowMapper`; `selectById`/`selectAll` дублируют `query*`.
-C. Хвосты: `NamingStrategy.toColumnName` (`userID→user_i_d`), мёртвый `TypeRegistry`, `select *` в `EventJdbcDao`,
-   `getFields()` копирует список на каждый вызов, `insert` возвращает void, `Main` с мусором.
+## Известные дефекты (осознанно оставлены)
+Ученик решил не тащить аннотации и «идеальный» код: цель — понять механизм, а не повторить Hibernate.
+Оставлено как есть по его решению:
+- PK ищется по имени `"id"`, `@Id` не используется (аннотации не трогаем до этапа 13).
+- `getGeneratedKeys` читается как `getObject(1)` (PK не первая колонка / serial→Integer — не поддерживаем).
+- `insert` всегда исключает PK → работает только identity (assigned id не поддерживаем).
+- `NamingStrategy.toColumnName` (`userID→user_i_d`), мёртвый `TypeRegistry`, `select *` в `EventJdbcDao`,
+  `getFields()` копирует список, `insert` возвращает void, println в `EntityMetadata`.
+
+## Исправлено в M07-fix (2026-12-11)
+- п.1 `boolean.class` → wrapper: сделан учеником (`TypeWrapper` + `BasicTypeRegistry.get`).
+- п.5 кэш SQL: ключ `Map<EntityMetadata<?>, String>` вместо `Class` (проверено на двух NamingStrategy).
+- п.6 `JdbcExecutor`: `mapRow` удалён, `selectById`/`selectAll` принимают `RowMapper<T>` и делегируют в `querySingle`/`query`.
 
 ## Не пройдено
-- M07-fix — ожидается код + ответы на 5 вопросов (см. `history/02-m07-review.md`).
-- Далее: SQL Generator ч.2 (UPDATE/DELETE/динамические условия), EntityManager (5), Lifecycle (6), Persistence Context (7),
+- M07-fix — правки п.5/п.6 приняты, прогон на БД зелёный. Ожидаются ответы на 5 вопросов (см. `history/02-m07-review.md`),
+  после них — SQL Generator ч.2 (UPDATE/DELETE/динамические условия).
+- Далее: EntityManager (5), Lifecycle (6), Persistence Context (7),
   Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12), Hibernate Architecture (13),
   JPA (14), Spring Data JPA (15).
 

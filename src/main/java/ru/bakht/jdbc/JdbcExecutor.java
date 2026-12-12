@@ -5,7 +5,6 @@ import ru.bakht.mapping.type.BasicType;
 import ru.bakht.mapping.type.BasicTypeRegistry;
 
 import javax.sql.DataSource;
-import java.lang.reflect.InvocationTargetException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -29,6 +28,7 @@ public class JdbcExecutor {
         this.sqlGenerator = sqlGenerator;
     }
 
+    @Deprecated
     public <T> List<T> query(String sql, RowMapper<T> rowMapper, Object... params) throws SQLException {
         List<T> result = new ArrayList<>();
         try (
@@ -47,6 +47,7 @@ public class JdbcExecutor {
         }
     }
 
+    @Deprecated
     public <T> Optional<T> querySingle(String sql, RowMapper<T> rowMapper, Object... params) throws SQLException {
         try (
                 Connection connection = dataSource.getConnection();
@@ -198,50 +199,45 @@ public class JdbcExecutor {
         }
     }
 
-    public <T> Optional<T> selectById(Class<T> clazz, Object id) throws SQLException {
+    public <T> Optional<T> selectById(Class<T> clazz, Object id, RowMapper<T> rowMapper) throws SQLException {
         EntityMetadata<T> metadata = metadataRegistry.get(clazz);
-        String generatedSelectById = sqlGenerator.generateSelectById(metadata);
+        String sql = sqlGenerator.generateSelectById(metadata);
 
         try (
                 Connection connection = dataSource.getConnection();
-                PreparedStatement statement = connection.prepareStatement(generatedSelectById)
+                PreparedStatement statement = connection.prepareStatement(sql)
         ) {
-            for (FieldMetadata field : metadata.getFields()) {
-                if (metadata.getPrimaryKey() == field) {
-                    BasicType<?, ?> basicType = basicTypeRegistry.get(field.getType());
-                    basicType.bindValue(statement, 1, id);
-                }
-            }
+            FieldMetadata primaryKey = metadata.getPrimaryKey();
+            BasicType<?, ?> basicType = basicTypeRegistry.get(primaryKey.getType());
+            basicType.bindValue(statement, 1, id);
 
             try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    T first = mapRow(metadata, basicTypeRegistry, resultSet);
-                    if (resultSet.next()) {
-                        throw new SQLException("Найден боле одного записи с такой id");
-                    }
-                    return Optional.ofNullable(first);
+                if (!resultSet.next()) {
+                    return Optional.empty();
                 }
-                return Optional.empty();
+                T entity = rowMapper.mapRow(resultSet);
+                if (resultSet.next()) {
+                    throw new SQLException("Найдено больше одной записи по id=" + id);
+                }
+                return Optional.of(entity);
             }
         }
     }
 
-    public <T> List<T> selectAll(Class<T> clazz) throws SQLException {
+    public <T> List<T> selectAll(Class<T> clazz, RowMapper<T> rowMapper) throws SQLException {
         EntityMetadata<T> metadata = metadataRegistry.get(clazz);
-        String generatedSelectAll = sqlGenerator.generateSelectAll(metadata);
+        String sql = sqlGenerator.generateSelectAll(metadata);
 
         try (
                 Connection connection = dataSource.getConnection();
-                PreparedStatement statement = connection.prepareStatement(generatedSelectAll)
+                PreparedStatement statement = connection.prepareStatement(sql);
+                ResultSet resultSet = statement.executeQuery()
         ) {
-            try (ResultSet resultSet = statement.executeQuery()) {
-                List<T> results = new ArrayList<>();
-                while (resultSet.next()) {
-                    T tmpEntity = mapRow(metadata, basicTypeRegistry, resultSet);
-                    results.add(tmpEntity);
-                }
-                return results;
+            List<T> result = new ArrayList<>();
+            while (resultSet.next()) {
+                result.add(rowMapper.mapRow(resultSet));
             }
+            return result;
         }
     }
 
@@ -264,25 +260,5 @@ public class JdbcExecutor {
                 throw new SQLException("Запись не найдена с идентификатором: " + id);
             }
         }
-    }
-
-    private <T> T mapRow(EntityMetadata<T> entityMetadata, BasicTypeRegistry registry, ResultSet resultSet) throws SQLException {
-        T obj;
-        try {
-            obj = entityMetadata.getConstructor().newInstance();
-        } catch (InstantiationException | IllegalAccessException | InvocationTargetException e) {
-            throw new RuntimeException(e);
-        }
-        for (FieldMetadata fm : entityMetadata.getFields()) {
-            BasicType<?, ?> basicType = registry.get(fm.getType());
-            Object value = basicType.extract(resultSet, fm.getColumnName());
-            try {
-                fm.getField().set(obj, value);
-            } catch (IllegalAccessException e) {
-                throw new RuntimeException(e);
-            }
-        }
-
-        return obj;
     }
 }

@@ -7,45 +7,33 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class SqlGenerator {
 
-    private final Map<Class<?>, String> insertSqlCache = new ConcurrentHashMap<>();
-    private final Map<Class<?>, String> updateSqlCache = new ConcurrentHashMap<>();
-    private final Map<Class<?>, String> selectSqlCache = new ConcurrentHashMap<>();
-    private final Map<Class<?>, String> selectByIdSqlCache = new ConcurrentHashMap<>();
-    private final Map<Class<?>, String> deleteSqlCache = new ConcurrentHashMap<>();
+    // Ключ — EntityMetadata, а не Class: SQL зависит от имён таблицы/колонок,
+    // а они вычисляются NamingStrategy при построении метаданных.
+    // Два реестра с разными стратегиями дают два разных EntityMetadata на один класс.
+    private final Map<EntityMetadata<?>, String> insertSqlCache = new ConcurrentHashMap<>();
+    private final Map<EntityMetadata<?>, String> updateSqlCache = new ConcurrentHashMap<>();
+    private final Map<EntityMetadata<?>, String> selectSqlCache = new ConcurrentHashMap<>();
+    private final Map<EntityMetadata<?>, String> selectByIdSqlCache = new ConcurrentHashMap<>();
+    private final Map<EntityMetadata<?>, String> deleteSqlCache = new ConcurrentHashMap<>();
 
     public <T> String generateInsert(EntityMetadata<T> metadata) {
-        return insertSqlCache.computeIfAbsent(
-                metadata.getType(),
-                type -> generateNewInsert(metadata)
-        );
+        return insertSqlCache.computeIfAbsent(metadata, md -> generateNewInsert(metadata));
     }
 
     public <T> String generateUpdate(EntityMetadata<T> metadata) {
-        return updateSqlCache.computeIfAbsent(
-                metadata.getType(),
-                type -> generateNewUpdate(metadata)
-        );
+        return updateSqlCache.computeIfAbsent(metadata, md -> generateNewUpdate(metadata));
     }
 
     public <T> String generateSelectById(EntityMetadata<T> metadata) {
-        return selectByIdSqlCache.computeIfAbsent(
-                metadata.getType(),
-                type -> generateNewSelectById(metadata)
-        );
+        return selectByIdSqlCache.computeIfAbsent(metadata, md -> generateNewSelectById(metadata));
     }
 
     public <T> String generateSelectAll(EntityMetadata<T> metadata) {
-        return selectSqlCache.computeIfAbsent(
-                metadata.getType(),
-                type -> generateNewSelectAll(metadata)
-        );
+        return selectSqlCache.computeIfAbsent(metadata, md -> generateNewSelectAll(metadata));
     }
 
     public <T> String generateDelete(EntityMetadata<T> metadata) {
-        return deleteSqlCache.computeIfAbsent(
-                metadata.getType(),
-                type -> generateNewDelete(metadata)
-        );
+        return deleteSqlCache.computeIfAbsent(metadata, md -> generateNewDelete(metadata));
     }
 
     private <T> String generateNewDelete(EntityMetadata<T> metadata) {

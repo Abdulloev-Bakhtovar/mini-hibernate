@@ -76,16 +76,21 @@ public class Main {
 
         user = jdbcExecutor.selectById(User.class, id)
                 .orElseThrow(() -> new SQLException("User not found by id:" + id));
-        System.out.println("User by id: " + user);
+        System.out.println("User by id: " + user);*/
 
-        final String USER_NEW_NAME = "Bakht";
+        final String USER_NEW_NAME = "Tutu";
         userById.setName(USER_NEW_NAME);
         int updatedCount = userJdbcDao.update(userById);
-        System.out.println("Кол-во найденных пользователи: " + updatedCount);*/
+        System.out.println("Кол-во найденных пользователи: " + updatedCount);
 
         Long eventId = 1L;
-        Event event = jdbcExecutor.selectById(Event.class, eventId)
-                .orElseThrow(() -> new SQLException("User not found by id:" + eventId));
-        System.out.println("Все событии:" + event);
+        EntityMetadata<Event> eventEntityMetadata = metadataRegistry.get(Event.class);
+        RowMapper<Event> eventRowMapper = new MetadataRowMapper<>(eventEntityMetadata, basicTypeRegistry);
+        Event event = jdbcExecutor.selectById(Event.class, eventId, eventRowMapper)
+                .orElseThrow(() -> new SQLException("Event not found by id:" + eventId));
+        System.out.println("Событие по id:" + event);
+
+        List<Event> events = jdbcExecutor.selectAll(Event.class, eventRowMapper);
+        System.out.println("Все события:" + events);
     }
 }

@@ -1034,3 +1034,44 @@ public <T> T insert(String sql, EntityMetadata<T> md, T entity) throws SQLExcept
   serial(int4) -> Integer не влезает в Long; (4) insert всегда исключает PK -> assigned id не работает (events/notes);
   (5) кэш SQL по Class игнорирует NamingStrategy; (6) JdbcExecutor.mapRow дублирует MetadataRowMapper.
 - Выдан M07-fix (A: блокеры, B: архитектура, C: хвосты) + 5 вопросов.
+
+---
+
+## 2026-12-11 — M07-fix: правки п.5 и п.6 (сделал преподаватель по просьбе ученика)
+
+Ученик решил: п.1 (boolean) уже сделан им; п.2 (@Id), п.3 (getObject(1)), п.4 (assigned id) — оставляем как есть,
+чтобы не тащить аннотации и «идеальный» код, цель — понять механизм; п.7 (мелочи) не трогаем.
+Попросил поправить только п.5 (кэш SQL) и п.6 (дублирование маппинга).
+
+### п.5 — кэш SQL по EntityMetadata вместо Class
+
+`SqlGenerator`: все пять кэшей `Map<Class<?>, String>` → `Map<EntityMetadata<?>, String>`, `computeIfAbsent(metadata, ...)`.
+Почему это лечит: SQL зависит от имён таблицы/колонок, а они вычисляются `NamingStrategy` при построении метаданных.
+`EntityMetadata` уникален для пары (класс, стратегия), `Class` — нет.
+
+Проверено на двух реестрах с разными стратегиями:
+```
+ns1: select id,user_id,total from orders where id = ?
+ns2: select ID,USERID,TOTAL from ORDER where ID = ?     <- раньше возвращался ns1
+same string instance для одного metadata: true          <- кэш работает
+```
+
+### п.6 — JdbcExecutor больше не маппит
+
+- `mapRow` удалён (был построчной копией `MetadataRowMapper.mapRow`);
+- `selectById(Class, Object, RowMapper<T>)` → `querySingle(sql, rowMapper, id)`;
+- `selectAll(Class, RowMapper<T>)` → `query(sql, rowMapper)`;
+- `Main` обновлён: `MetadataRowMapper` создаётся снаружи и передаётся в executor.
+
+Проверено: `User` insert/selectById/selectAll/deleteById, `Event` (boolean примитив) selectById/selectAll,
+несуществующий id → `Optional.empty`. Всё работает.
+
+Итог: `JdbcExecutor` теперь отвечает только за JDBC (connection/statement/params), маппинг — за `RowMapper`,
+SQL — за `SqlGenerator`, описание сущности — за `EntityMetadata`. Четыре причины для изменения разъехались по четырём классам.
+
+### Уточнение по п.6 (по просьбе ученика)
+
+Ученик: `querySingle`/`query` позже уберёт, опираться на них не надо — реализовать внутри `selectById`/`selectAll`.
+Переписано: `selectById` и `selectAll` сами открывают `Connection`/`PreparedStatement`/`ResultSet`,
+bind PK через `BasicType`, маппинг — через переданный `RowMapper<T>`. `mapRow` в executor'е по-прежнему нет.
+Прогон на БД зелёный (User insert/selectById/selectAll/deleteById, Event selectById/selectAll, несуществующий id → empty).
