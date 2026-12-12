@@ -8,18 +8,7 @@ import java.util.Map;
 
 public class TypeRegistry {
 
-    private final Map<Class<?>, TypeDescriptor<?>> descriptors;
-
-    private static final Map<Class<?>, Class<?>> PRIMITIVE_TO_WRAPPER = Map.of(
-            int.class, Integer.class,
-            long.class, Long.class,
-            short.class, Short.class,
-            byte.class, Byte.class,
-            char.class, Character.class,
-            boolean.class, Boolean.class,
-            float.class, Float.class,
-            double.class, Double.class
-    );
+    private final Map<Class<?>, TypeDescriptor<?, ?>> descriptors;
 
     public TypeRegistry() {
         descriptors = new HashMap<>();
@@ -32,21 +21,17 @@ public class TypeRegistry {
         descriptors.put(Long.class, new LongTypeDescriptor());
     }
 
-    public TypeDescriptor<?> get(Class<?> javaType) {
-        TypeDescriptor<?> descriptor = descriptors.get(javaType);
+    public TypeDescriptor<?, ?> get(Class<?> javaType) {
+        TypeDescriptor<?, ?> descriptor = descriptors.get(javaType);
         if (descriptor != null) {
             return descriptor;
         }
         if (javaType.isPrimitive()) {
-            Class<?> wrapper = PRIMITIVE_TO_WRAPPER.get(javaType);
-            if (wrapper == null) {
-                throw new IllegalArgumentException("Unsupported primitive: " + javaType);
-            }
-            return get(wrapper);
+            return get(TypeWrapper.wrap(javaType));
         }
         if (javaType.isEnum()) {
             @SuppressWarnings({"unchecked", "rawtypes"})
-            TypeDescriptor<?> enumDescriptor = new EnumTypeDescriptor(javaType);
+            TypeDescriptor<?, ?> enumDescriptor = new EnumTypeDescriptor(javaType);
             descriptors.put(javaType, enumDescriptor);
             return enumDescriptor;
         }

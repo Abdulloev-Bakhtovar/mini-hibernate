@@ -3,7 +3,7 @@ package ru.bakht.mapping.type.java;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 
-public class LocalDateTimeTypeDescriptor implements TypeDescriptor<LocalDateTime> {
+public class LocalDateTimeTypeDescriptor implements TypeDescriptor<LocalDateTime, java.sql.Timestamp> {
 
     @Override
     public Class<LocalDateTime> getJavaType() {
@@ -11,19 +11,12 @@ public class LocalDateTimeTypeDescriptor implements TypeDescriptor<LocalDateTime
     }
 
     @Override
-    public LocalDateTime wrap(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof LocalDateTime localDateTime) {
-            return localDateTime;
-        }
-        if (value instanceof Timestamp timestamp) {
-            return timestamp.toLocalDateTime();
-        }
+    public LocalDateTime wrap(Timestamp value) {
+        return value == null ? null : value.toLocalDateTime();
+    }
 
-        throw new IllegalArgumentException(
-                "Cannot convert " + value.getClass().getName() + " to LocalDateTime"
-        );
+    @Override
+    public Timestamp unwrap(LocalDateTime value) {
+        return value == null ? null : Timestamp.valueOf(value);
     }
 }

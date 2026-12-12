@@ -50,47 +50,53 @@ public class EntityMetadata<T> {
         return constructor;
     }
 
-    public FieldMetadata getIdField() {
+    public FieldMetadata getPrimaryKey() {
         return idField;
     }
 
-    private FieldMetadata addFields(Class<?> type, NamingStrategy namingStrategy) {
-        Class<?> current = type;
+    private FieldMetadata addFields(Class<?> entityClass, NamingStrategy namingStrategy) {
+        Objects.requireNonNull(entityClass);
+        List<Class<?>> hierarchy = new ArrayList<>();
+        Class<?> current = entityClass;
+        while (current != null && current != Object.class) {
+            hierarchy.add(current);
+            current = current.getSuperclass();
+        }
+
         FieldMetadata primaryKey = null;
 
-        while (current != null && current != Object.class) {
-            for (Field field : current.getDeclaredFields()) {
-
+        for (Class<?> clazz : hierarchy.reversed()) {
+            for (Field field : clazz.getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers())
-                        || field.isSynthetic() || Modifier.isTransient(field.getModifiers())) {
+                        || field.isSynthetic()
+                        || Modifier.isTransient(field.getModifiers())) {
                     continue;
                 }
-
                 field.setAccessible(true);
 
                 FieldMetadata fieldMetadata = new FieldMetadata(
-                        field.getName(), namingStrategy.toColumnName(field.getName()), field.getType(), field
+                        field.getName(),
+                        namingStrategy.toColumnName(field.getName()),
+                        field.getType(),
+                        field
                 );
 
                 fields.add(fieldMetadata);
 
                 if ("id".equalsIgnoreCase(field.getName())) {
                     if (primaryKey != null) {
-                        throw new IllegalStateException("Entity " + type.getName() + " has multiple primary key fields");
+                        throw new IllegalStateException(
+                                "Entity " + entityClass.getName() + " has multiple primary key fields");
                     }
                     primaryKey = fieldMetadata;
                 }
             }
-
-            current = current.getSuperclass();
         }
 
         if (primaryKey == null) {
             throw new IllegalStateException(
-                    "Primary key field 'id' not found in entity " + Objects.requireNonNull(type).getName()
-            );
+                    "Primary key field 'id' not found in entity " + entityClass.getName());
         }
-
         return primaryKey;
     }
 }

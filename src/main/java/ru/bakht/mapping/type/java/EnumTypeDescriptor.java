@@ -1,6 +1,6 @@
 package ru.bakht.mapping.type.java;
 
-public class EnumTypeDescriptor<E extends Enum<E>> implements TypeDescriptor<E> {
+public class EnumTypeDescriptor<E extends Enum<E>> implements TypeDescriptor<E, String> {
 
     private final Class<E> javaType;
 
@@ -19,26 +19,15 @@ public class EnumTypeDescriptor<E extends Enum<E>> implements TypeDescriptor<E> 
     }
 
     @Override
-    public E wrap(Object value) {
+    public E wrap(String value) {
         if (value == null) {
             return null;
         }
-        if (javaType.isInstance(value)) {
-            return javaType.cast(value);
-        }
-        if (value instanceof String stringValue) {
-            try {
-                return Enum.valueOf(javaType, stringValue);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException(
-                        "Unknown enum constant '" + stringValue + "' for " + javaType.getName(),
-                        e
-                );
-            }
-        }
+        return Enum.valueOf(javaType, value);
+    }
 
-        throw new IllegalArgumentException(
-                "Cannot convert " + value.getClass().getName() + " to " + javaType.getName()
-        );
+    @Override
+    public String unwrap(E value) {
+        return value == null ? null : value.name();
     }
 }

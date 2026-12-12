@@ -1017,3 +1017,20 @@ public <T> T insert(String sql, EntityMetadata<T> md, T entity) throws SQLExcept
 ---
 
 Жду код + ответы на 5 вопросов.
+
+---
+
+## 2026-12-11 — M07 Code Review (прогон на БД + PG-драйвер + Hibernate 6.1.6)
+
+Полный текст: `history/02-m07-review.md`.
+
+Кратко:
+- Работает: фильтр полей в метаданных, иерархия, getTableName/getPrimaryKey, ConcurrentHashMap, BooleanTypeDescriptor null->null,
+  слой типов (TypeDescriptor + JdbcType + BasicType + Converter), SqlGenerator с явным списком колонок и кэшем,
+  insert с RETURN_GENERATED_KEYS.
+- Блокеры: (1) boolean.class не найден в BasicTypeRegistry -> Event не читается и не вставляется;
+  (2) @Id не используется, PK ищется по имени "id" (проверены 4 случая, 2 из них тихо неверны);
+  (3) getGeneratedKeys читается как getObject(1): PG-драйвер делает RETURNING * -> PK не первая колонка даёт чужое значение,
+  serial(int4) -> Integer не влезает в Long; (4) insert всегда исключает PK -> assigned id не работает (events/notes);
+  (5) кэш SQL по Class игнорирует NamingStrategy; (6) JdbcExecutor.mapRow дублирует MetadataRowMapper.
+- Выдан M07-fix (A: блокеры, B: архитектура, C: хвосты) + 5 вопросов.

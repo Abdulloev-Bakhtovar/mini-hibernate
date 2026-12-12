@@ -1,6 +1,6 @@
 package ru.bakht.mapping.type.java;
 
-public class StringTypeDescriptor implements TypeDescriptor<String> {
+public class StringTypeDescriptor implements TypeDescriptor<String, String> {
 
     @Override
     public Class<String> getJavaType() {
@@ -8,16 +8,12 @@ public class StringTypeDescriptor implements TypeDescriptor<String> {
     }
 
     @Override
-    public String wrap(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof String stringValue) {
-            return stringValue;
-        }
+    public String wrap(String value) {
+        return value;
+    }
 
-        throw new IllegalArgumentException(
-                "Cannot convert " + value.getClass().getName() + " to String"
-        );
+    @Override
+    public String unwrap(String value) {
+        return value;
     }
 }

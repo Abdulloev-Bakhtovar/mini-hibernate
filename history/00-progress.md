@@ -1,6 +1,6 @@
 # Прогресс курса (краткая сводка для агента)
 
-Обновлено: 2026-12-07
+Обновлено: 2026-12-11
 
 ## Кто ученик
 Java Developer с коммерческим опытом. Знает: Java Core, Generics, JDBC (Connection/Statement/PreparedStatement/ResultSet,
@@ -19,44 +19,62 @@ PostgreSQL (транзакции, уровни изоляции, MVCC, xmin/xmax
 ## Проект
 `mini-hibernate`, Maven, Java 21, пакет `ru.bakht`.
 Зависимости: postgresql 42.7.13, HikariCP 7.1.0, spring-data-jdbc 4.1.0 (пока не используется), jakarta.persistence-api 4.0.0-M6, slf4j.
-БД: PostgreSQL `jdbc:postgresql://localhost:5433/hiber` (hiber/hiber), таблицы `users(id, name, age)`, `orders(id, user_id, total)`.
+БД: PostgreSQL `jdbc:postgresql://localhost:5433/hiber` (hiber/hiber), таблицы `users(id, name, age)`, `orders(id, user_id, total)`,
+`events(id, name, event_date, status, amount, active)`.
+ВАЖНО: `events.id` — `bigint not null` **без default** (assigned id), `users.id`/`orders.id` — identity.
 
 ## Как проверять код (важно)
 - Maven в PATH нет, но `javac`/`java` (JDK 21) есть. Компиляция:
-  `javac -encoding UTF-8 -d <out> -cp "<m2>/com/zaxxer/HikariCP/7.1.0/HikariCP-7.1.0.jar;<m2>/org/postgresql/postgresql/42.7.13/postgresql-42.7.13.jar;<m2>/org/slf4j/slf4j-api/2.0.18/slf4j-api-2.0.18.jar" $(find src/main/java -name "*.java")`
+  `javac -encoding UTF-8 -d <out> -cp "<m2>/com/zaxxer/HikariCP/7.1.0/HikariCP-7.1.0.jar;<m2>/org/postgresql/postgresql/42.7.13/postgresql-42.7.13.jar;<m2>/org/slf4j/slf4j-api/2.0.18/slf4j-api-2.0.18.jar;<m2>/jakarta/persistence/jakarta.persistence-api/4.0.0-M6/jakarta.persistence-api-4.0.0-M6.jar" $(find src/main/java -name "*.java")`
   где `<m2>` = `C:/Users/abdulloev.bh/.m2/repository`. Запуск: `java -cp "<out>;<те же jar>" ru.bakht.Main`.
-  ВАЖНО: `-d`/`-cp` должны быть Windows-путями (`C:/...`), иначе классы не находятся.
+  ВАЖНО: `-d`/`-cp` должны быть Windows-путями (`C:/...`), иначе классы не находятся. `-Dfile.encoding=UTF-8` для читаемого вывода.
 - PostgreSQL поднят в Docker: контейнер `hiber-postgres`, порт 5433. `docker exec hiber-postgres psql -U hiber -d hiber -c "..."`.
 - Исходники Hibernate 6.1.6 распакованы в `/tmp/hbsrc` (из `hibernate-core-6.1.6.Final-sources.jar`),
   commons-annotations 6.0.2 — в `/tmp/hbca`. Использовать для сверки реальных классов.
 - Прогон на реальных данных обязателен: ученик часто ошибается в том, что «должно работать».
+- Временные проверочные классы кладём в `target/m07check/` (target/ в .gitignore), после проверки таблицы чистим.
 
 ## Пройдено
 - M01 — Ручной маппинг ResultSet → Java Object (`UserJdbcDao.selectAll` / `selectById`, приватный `mapRow`). Закоммичено.
 - M02 — RowMapper<T> + разделение DAO/Mapping. Принято (после фикса raw type).
 - M03 — Универсальный `JdbcExecutor` (query / querySingle / update), второй entity `Order`. Принято.
 - M04 — Reflection: `NamingStrategy`, `ReflectiveRowMapper<T>`. Принято (с замечаниями).
-- M05 — `FieldMetadata` / `EntityMetadata` / `MetadataRegistry` / `MetadataRowMapper`. Code Review сделан (2026-12-07),
-  выдан M06. Код исправлен в M06.
-- M06 — Metadata v2 + слой типов. Код прислан и проверен (2026-12-07): типобезопасность ок, TypeRegistry ок, Event читается.
-  Остались дефекты: BooleanTypeDescriptor null→false (тихая порча), фильтр полей в маппере вместо метаданных,
-  нет иерархии, HashMap в реестре (гонки), нет PK/getTableName, TypeDescriptor без read/bind.
-  Выдан M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys).
+- M05 — `FieldMetadata` / `EntityMetadata` / `MetadataRegistry` / `MetadataRowMapper`. Code Review сделан, выдан M06.
+- M06 — Metadata v2 + слой типов. Code Review сделан (2026-12-07), выдан M07.
+- M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys). Код прислан, Code Review сделан (2026-12-11),
+  выдан M07-fix. Полный текст ревью: `history/02-m07-review.md`.
 
 ## Текущее состояние кода (не закоммичено)
-Пакеты: `jdbc` (DataSourceProvider, JdbcExecutor, DAO, EntityMetadata, FieldMetadata, MetadataRegistry),
+Пакеты: `jdbc` (DataSourceProvider, JdbcExecutor, DAO, EntityMetadata, FieldMetadata, MetadataRegistry, SqlGenerator),
 `mapping` (RowMapper, NamingStrategy, MetadataRowMapper, ReflectiveRowMapper, User/OrderRowMapper @Deprecated),
-`mapping.type` (TypeDescriptor, TypeRegistry, 8 дескрипторов), `model` (User, Order, Event, StatusType).
-Таблицы: `users(id,name,age)`, `orders(id,user_id,total)`, `events(id,name,event_date,status,amount,active)`.
-Известные дефекты (см. M07 шаг A): BooleanTypeDescriptor null→false; фильтр static/transient/synthetic в маппере;
-нет иерархии; HashMap в MetadataRegistry; нет PK и getTableName; TypeDescriptor без read/bind; `select *` в EventJdbcDao.
+`mapping.type` (BasicType, BasicTypeRegistry, BasicTypeRegistryFactory, BasicValueConverter, DescriptorBasedConverter),
+`mapping.type.java` (TypeDescriptor<T,J>, 8 дескрипторов, мёртвый TypeRegistry), `mapping.type.jdbc` (JdbcType + 8 реализаций),
+`model` (User, Order, Event, StatusType, Base).
+
+Что работает: `User`/`Order` читаются и вставляются (identity PK), SQL генерируется из метаданных и кэшируется,
+generated keys пишутся в объект, фильтр static/transient/synthetic в метаданных, иерархия собирается.
+
+## Известные дефекты (M07-fix, ожидается код)
+A. Блокеры:
+1. `BasicTypeRegistry.get` не знает примитивов → `boolean.class` не найден → `Event` не читается/не вставляется.
+   `LocalDateTime` не зарегистрирован в фабрике.
+2. `@Id` не используется: PK ищется по имени `"id"`. `@Id` на `ticketId` → ошибка; `@Id` на static → тихо игнорируется;
+   два `@Id` → тихо первый; `@Id` на transient → неверное сообщение.
+3. `getGeneratedKeys` читается как `getObject(1)`: PG-драйвер делает `RETURNING *` → PK не первая колонка даёт чужое значение;
+   `serial`(int4) → `Integer` не влезает в `Long`-поле.
+4. `insert` всегда исключает PK → assigned id не работает (`events`, `notes`).
+5. Кэш SQL по `Class` игнорирует `NamingStrategy`.
+B. Архитектура: `JdbcExecutor.mapRow` дублирует `MetadataRowMapper`; `selectById`/`selectAll` дублируют `query*`.
+C. Хвосты: `NamingStrategy.toColumnName` (`userID→user_i_d`), мёртвый `TypeRegistry`, `select *` в `EventJdbcDao`,
+   `getFields()` копирует список на каждый вызов, `insert` возвращает void, `Main` с мусором.
 
 ## Не пройдено
-- M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys). ВЫДАН, ожидается код + ответы на 5 вопросов.
+- M07-fix — ожидается код + ответы на 5 вопросов (см. `history/02-m07-review.md`).
 - Далее: SQL Generator ч.2 (UPDATE/DELETE/динамические условия), EntityManager (5), Lifecycle (6), Persistence Context (7),
   Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12), Hibernate Architecture (13),
   JPA (14), Spring Data JPA (15).
 
 ## Файлы истории
 - `history/00-progress.md` — эта сводка.
-- `history/01-general.md` — полный лог сообщений преподавателя (дубликаты вычищены 2026-12-07).
+- `history/01-general.md` — полный лог сообщений преподавателя.
+- `history/02-m07-review.md` — полный текст Code Review M07 + задание M07-fix.

@@ -1,6 +1,6 @@
 package ru.bakht.mapping.type.java;
 
-public class BooleanTypeDescriptor implements TypeDescriptor<Boolean> {
+public class BooleanTypeDescriptor implements TypeDescriptor<Boolean, Boolean> {
 
     @Override
     public Class<Boolean> getJavaType() {
@@ -8,25 +8,12 @@ public class BooleanTypeDescriptor implements TypeDescriptor<Boolean> {
     }
 
     @Override
-    public Boolean wrap(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Boolean booleanValue) {
-            return booleanValue;
-        }
-        if (value instanceof Number numberValue) {
-            int numericValue = numberValue.intValue();
-            if (numericValue == 0) {
-                return false;
-            }
-            if (numericValue == 1) {
-                return true;
-            }
-        }
+    public Boolean wrap(Boolean value) {
+        return value;
+    }
 
-        throw new IllegalArgumentException(
-                "Cannot convert " + value.getClass().getName() + " to Boolean"
-        );
+    @Override
+    public Boolean unwrap(Boolean value) {
+        return value;
     }
 }
