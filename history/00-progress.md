@@ -1,6 +1,6 @@
 # Прогресс курса (краткая сводка для агента)
 
-Обновлено: 2026-12-11
+Обновлено: 2026-12-18
 
 ## Кто ученик
 Java Developer с коммерческим опытом. Знает: Java Core, Generics, JDBC (Connection/Statement/PreparedStatement/ResultSet,
@@ -43,13 +43,17 @@ PostgreSQL (транзакции, уровни изоляции, MVCC, xmin/xmax
 - M06 — Metadata v2 + слой типов. Code Review сделан (2026-12-07), выдан M07.
 - M07 — SQL Generator ч.1 (INSERT + SELECT BY ID + Generated Keys). Код прислан, Code Review сделан (2026-12-11),
   выдан M07-fix. Полный текст ревью: `history/02-m07-review.md`.
+- M08 — SQL Generator ч.2 (UPDATE/DELETE/динамические условия). Отложен учеником, идём дальше по этапам.
+- M09 — Entity Lifecycle (Transient/Managed/Detached/Removed). Код прислан, Code Review сделан (2026-12-18),
+  выдан M10. Полный текст ревью: `history/05-m09-review.md`.
 
 ## Текущее состояние кода (не закоммичено)
 Пакеты: `jdbc` (DataSourceProvider, JdbcExecutor, DAO, EntityMetadata, FieldMetadata, MetadataRegistry, SqlGenerator),
 `mapping` (RowMapper, NamingStrategy, MetadataRowMapper, ReflectiveRowMapper, User/OrderRowMapper @Deprecated),
 `mapping.type` (BasicType, BasicTypeRegistry, BasicTypeRegistryFactory, BasicValueConverter, DescriptorBasedConverter),
 `mapping.type.java` (TypeDescriptor<T,J>, 8 дескрипторов, мёртвый TypeRegistry), `mapping.type.jdbc` (JdbcType + 8 реализаций),
-`model` (User, Order, Event, StatusType, Base).
+`model` (User, Order, Event, StatusType, Base), `persistence` (EntityKey, PersistenceContext, EntityManager, EntityState, EntitySnapshot).
+`JdbcExecutor` получил `existsById`, `inTransaction(SqlWork<T>)`; `SqlWork` — функциональный интерфейс.
 
 Что работает: `User`/`Order` читаются и вставляются (identity PK), SQL генерируется из метаданных и кэшируется,
 generated keys пишутся в объект, фильтр static/transient/synthetic в метаданных, иерархия собирается.
@@ -69,13 +73,17 @@ generated keys пишутся в объект, фильтр static/transient/syn
 - п.6 `JdbcExecutor`: `mapRow` удалён, `selectById`/`selectAll` принимают `RowMapper<T>` и делегируют в `querySingle`/`query`.
 
 ## Не пройдено
-- M07-fix — правки п.5/п.6 приняты, прогон на БД зелёный. Ожидаются ответы на 5 вопросов (см. `history/02-m07-review.md`),
-  после них — SQL Generator ч.2 (UPDATE/DELETE/динамические условия).
-- Далее: EntityManager (5), Lifecycle (6), Persistence Context (7),
-  Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12), Hibernate Architecture (13),
-  JPA (14), Spring Data JPA (15).
+- M10 — Persistence Context (Identity Map, EntityKey, ManagedEntity). ВЫДАН 2026-12-18, ожидается код + ответы на 6 вопросов.
+  Полный текст: `history/06-m10-persistence-context.md`.
+- Далее: Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12),
+  Hibernate Architecture (13), JPA (14), Spring Data JPA (15).
+- M08 (SqlStatement/Condition) — отложен, вернуться при необходимости.
 
 ## Файлы истории
 - `history/00-progress.md` — эта сводка.
 - `history/01-general.md` — полный лог сообщений преподавателя.
 - `history/02-m07-review.md` — полный текст Code Review M07 + задание M07-fix.
+- `history/03-m08-sql-generator-2.md` — урок M08 (UPDATE/DELETE/динамические условия), отложен.
+- `history/04-m09-entity-lifecycle.md` — урок M09 (Entity Lifecycle).
+- `history/05-m09-review.md` — Code Review M09 (прогон на БД + Hibernate 6.1.6).
+- `history/06-m10-persistence-context.md` — урок M10 (Persistence Context).

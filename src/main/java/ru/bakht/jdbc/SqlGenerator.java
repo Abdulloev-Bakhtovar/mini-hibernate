@@ -15,6 +15,7 @@ public class SqlGenerator {
     private final Map<EntityMetadata<?>, String> selectSqlCache = new ConcurrentHashMap<>();
     private final Map<EntityMetadata<?>, String> selectByIdSqlCache = new ConcurrentHashMap<>();
     private final Map<EntityMetadata<?>, String> deleteSqlCache = new ConcurrentHashMap<>();
+    private final Map<EntityMetadata<?>, String> existsByIdCache = new ConcurrentHashMap<>();
 
     public <T> String generateInsert(EntityMetadata<T> metadata) {
         return insertSqlCache.computeIfAbsent(metadata, md -> generateNewInsert(metadata));
@@ -34,6 +35,15 @@ public class SqlGenerator {
 
     public <T> String generateDelete(EntityMetadata<T> metadata) {
         return deleteSqlCache.computeIfAbsent(metadata, md -> generateNewDelete(metadata));
+    }
+
+    public <T> String generateExistsById(EntityMetadata<T> metadata) {
+        return existsByIdCache.computeIfAbsent(metadata, md -> generateNewExistsById(metadata));
+    }
+
+    public <T> String generateNewExistsById(EntityMetadata<T> metadata) {
+        return "select exists (select 1 from " + metadata.getTableName()
+                + " where " + metadata.getPrimaryKey().getColumnName() + " = ?)";
     }
 
     private <T> String generateNewDelete(EntityMetadata<T> metadata) {

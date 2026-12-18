@@ -86,8 +86,20 @@ public class JdbcExecutor {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public <T> void insert(T entity) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            insert(connection, entity);
+        }
+    }
+
+    public <T> void update(T entity) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            update(connection, entity);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> void insert(Connection connection, T entity) throws SQLException {
         if (entity == null) {
             throw new IllegalArgumentException("Entity must not be null");
         }
@@ -96,7 +108,6 @@ public class JdbcExecutor {
         String generatedInsert = sqlGenerator.generateInsert(metadata);
 
         try (
-                Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(
                         generatedInsert,
                         java.sql.Statement.RETURN_GENERATED_KEYS
@@ -149,7 +160,7 @@ public class JdbcExecutor {
     }
 
     @SuppressWarnings("unchecked")
-    public <T> void update(T entity) throws SQLException {
+    public <T> void update(Connection connection, T entity) throws SQLException {
         if (entity == null) {
             throw new IllegalArgumentException("Entity must not be null");
         }
@@ -157,7 +168,6 @@ public class JdbcExecutor {
         String generatedUpdate = sqlGenerator.generateUpdate(metadata);
 
         try (
-                Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(generatedUpdate)
         ) {
             int index = 1;
@@ -199,12 +209,29 @@ public class JdbcExecutor {
         }
     }
 
+    public <T> void deleteById(Class<T> clazz, Object id) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            deleteById(connection, clazz, id);
+        }
+    }
+
+    public <T> List<T> selectAll(Class<T> clazz, RowMapper<T> rowMapper) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            return selectAll(connection, clazz, rowMapper);
+        }
+    }
+
     public <T> Optional<T> selectById(Class<T> clazz, Object id, RowMapper<T> rowMapper) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            return selectById(connection, clazz, id, rowMapper);
+        }
+    }
+
+    public <T> Optional<T> selectById(Connection connection, Class<T> clazz, Object id, RowMapper<T> rowMapper) throws SQLException {
         EntityMetadata<T> metadata = metadataRegistry.get(clazz);
         String sql = sqlGenerator.generateSelectById(metadata);
 
         try (
-                Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(sql)
         ) {
             FieldMetadata primaryKey = metadata.getPrimaryKey();
@@ -224,12 +251,11 @@ public class JdbcExecutor {
         }
     }
 
-    public <T> List<T> selectAll(Class<T> clazz, RowMapper<T> rowMapper) throws SQLException {
+    public <T> List<T> selectAll(Connection connection, Class<T> clazz, RowMapper<T> rowMapper) throws SQLException {
         EntityMetadata<T> metadata = metadataRegistry.get(clazz);
         String sql = sqlGenerator.generateSelectAll(metadata);
 
         try (
-                Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(sql);
                 ResultSet resultSet = statement.executeQuery()
         ) {
@@ -241,12 +267,11 @@ public class JdbcExecutor {
         }
     }
 
-    public <T> void deleteById(Class<T> clazz, Object id) throws SQLException {
+    public <T> void deleteById(Connection connection, Class<T> clazz, Object id) throws SQLException {
         EntityMetadata<T> metadata = metadataRegistry.get(clazz);
         String generatedDeleteById = sqlGenerator.generateDelete(metadata);
 
         try (
-                Connection connection = dataSource.getConnection();
                 PreparedStatement statement = connection.prepareStatement(generatedDeleteById)
         ) {
             FieldMetadata primaryKey = metadata.getPrimaryKey();
@@ -261,4 +286,60 @@ public class JdbcExecutor {
             }
         }
     }
+
+    public <T> boolean existsById(Class<T> clazz, Object id) throws SQLException {
+        EntityMetadata<T> metadata = metadataRegistry.get(clazz);
+        String sql = sqlGenerator.generateExistsById(metadata);
+
+        try (
+                Connection connection = dataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)
+        ) {
+            FieldMetadata primaryKey = metadata.getPrimaryKey();
+            BasicType<?, ?> basicType = basicTypeRegistry.get(primaryKey.getType());
+            basicType.bindValue(statement, 1, id);
+
+            try (ResultSet resultSet = statement.executeQuery()) {
+                if (resultSet.next()) {
+                    return resultSet.getBoolean(1);
+                }
+
+                throw new SQLException("Запрос EXISTS не вернул результат");
+            }
+        }
+    }
+
+
+    public <T> T inTransaction(SqlWork<T> work) throws SQLException {
+        if (work == null) {
+            throw new IllegalArgumentException("SqlWork must not be null");
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            try {
+                connection.setAutoCommit(false);
+
+                T result = work.execute(connection);
+
+                connection.commit();
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackException) {
+                    e.addSuppressed(rollbackException);
+                }
+
+                throw e;
+            } finally {
+                try {
+                    connection.setAutoCommit(originalAutoCommit);
+                } catch (SQLException ignored) {
+                    // Соединение всё равно будет закрыто.
+                }
+            }
+        }
+    }
+
 }

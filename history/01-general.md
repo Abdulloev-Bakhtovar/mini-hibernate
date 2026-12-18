@@ -1075,3 +1075,257 @@ SQL — за `SqlGenerator`, описание сущности — за `EntityM
 Переписано: `selectById` и `selectAll` сами открывают `Connection`/`PreparedStatement`/`ResultSet`,
 bind PK через `BasicType`, маппинг — через переданный `RowMapper<T>`. `mapRow` в executor'е по-прежнему нет.
 Прогон на БД зелёный (User insert/selectById/selectAll/deleteById, Event selectById/selectAll, несуществующий id → empty).
+
+---
+
+# M08 — SQL Generator, часть 2: UPDATE / DELETE / динамические условия
+
+Полный текст: `history/03-m08-sql-generator-2.md`.
+
+## 1. Проблема
+
+1. **Порядок `?` закодирован дважды** — в `SqlGenerator.generateNewUpdate` (цикл по полям) и в `JdbcExecutor.update`
+   (второй цикл по тем же полям). Контракт, который никто не проверяет.
+   Проверено: биндинг в порядке `id, name, age` вместо `name, age, id` → `executeUpdate = 1`, `name` стал `"1"`, ошибки нет.
+2. **`update` пишет все колонки всегда** → lost update. Проверено на двух соединениях: сессия1 меняет `age=99`,
+   сессия2 пишет `name` со старым `age=23` → `age=99` потерян, обе транзакции «успешны».
+3. **Нет динамических условий** — `selectAll`/`selectById` захардкожены, для «где age > 20 и name like 'B%'» надо писать SQL в DAO.
+
+## 2. Теория (всё проверено на PG 16)
+
+- `executeUpdate` = matched rows, не changed: UPDATE теми же значениями → `1`, и `xmin` меняется (1110 → 1111).
+- Hibernate ждёт ровно 1 строку (`Expectations.BasicExpectation`): `0` → `StaleStateException`,
+  `>1` → `TooManyRowsAffectedException`. Проверено: `update where id=999` → 0, `update` без where → 3.
+- UPDATE без SET — синтаксическая ошибка (`syntax error at or near "where"`). Hibernate возвращает `null` из
+  `generateUpdateString` (`return hasColumns ? ... : null`) и просто пропускает операцию.
+- `@DynamicUpdate`: 5 полей → 2^5 = 32 варианта SQL. Проверено: PG-драйвер переводит SQL в server-side prepared
+  после 5 выполнений одного и того же; 7 разных вариантов → 0 server-side prepared. Это и есть цена динамического SQL.
+- NULL: `where age = ?` с null → 0 строк, `where age is null` → 2. `setObject(i, null)` в `where ? is null` →
+  «could not determine data type of parameter $1»; `setNull(i, Types.INTEGER)` → OK.
+- Порядок: SET-параметры идут ДО WHERE. При совпадении типов перепутанный порядок тихо портит данные;
+  при разных типах падает с «column "age" is of type integer but expression is of type character varying».
+- `delete from t` без WHERE удаляет всё (проверено: 2 строки → 0).
+
+## 3. Внутреннее устройство
+
+`AbstractEntityPersister.update(...)` → `getPropertiesToUpdate(dirtyFields, ...)` → `generateUpdateString(propsToUpdate, j, oldFields, ...)`
+→ `new Update(dialect)` с тремя `LinkedHashMap` (`columns` = SET, `primaryKeyColumns` = WHERE, `whereColumns` = доп. условия)
+→ `toStatementString()` → bind → `executeUpdate` → `Expectations.verifyOutcome`.
+`Delete` — то же без `columns`. Динамические условия: Hibernate 6 — AST (`ComparisonPredicate`, `NullnessPredicate`,
+`InListPredicate`, `LikePredicate`, `Junction`), Hibernate 5 — `SimpleSelect.whereTokens` (плоский список через `and`).
+
+## 4. Практика
+
+- Шаг A: `record SqlStatement(String sql, List<FieldMetadata> bindOrder)` — порядок `?` в одном месте.
+  Все методы `SqlGenerator` возвращают `SqlStatement`, кэш `Map<EntityMetadata<?>, SqlStatement>`.
+- Шаг B: `update(entity)` и новый `delete(entity)` биндят по `bindOrder`; `0` → «строка не найдена», `>1` → «WHERE не уникален».
+- Шаг C: `record Condition(FieldMetadata, Operator, Object)` + `enum Operator {EQ, NE, GT, GE, LT, LE, LIKE, IS_NULL, IS_NOT_NULL, IN}`;
+  `select(md, conditions)` → `SqlStatement`; `IS_NULL` без `?`; `IN` — N `?` и N повторов поля в `bindOrder`;
+  кэшировать только шаблон без WHERE.
+- Шаг D: 8 проверок на реальных данных.
+
+## 5. Вопросы
+
+1. `executeUpdate = 1` после UPDATE теми же значениями — что означает и почему нельзя понять, изменились ли данные?
+2. Почему порядок `?` — `a, b, id`, а не `id, a, b`? Почему ошибка может не проявиться?
+3. Почему `StaleStateException` (0) и `TooManyRowsAffectedException` (>1) — разные исключения?
+4. Почему `@DynamicUpdate` не дефолт? Что теряется (server-side prepared statements)?
+5. `= null` vs `is null`; почему `setObject(i, null)` падает, а `setNull(i, Types.INTEGER)` — нет?
+
+## 6. Связь с Hibernate
+
+`SqlStatement` ↔ `Update`/`Delete` + `JdbcParameterBinder`; `generateUpdate` ↔ `generateUpdateString`;
+`Expectations.BasicExpectation` ↔ проверка `affectedRows`; `Condition`/`Operator` ↔ AST-предикаты;
+кэш шаблона без WHERE ↔ `SimpleSelect` + `whereTokens`.
+
+## 7. Итог
+
+Порядок `?` — контракт в одном месте; `executeUpdate=1` ≠ «изменилось»; два разных исключения на 0 и >1;
+`@DynamicUpdate` = 2^n SQL и убитый кэш prepared statements; `= null` ≠ `is null`; `delete` без WHERE удаляет всё.
+
+---
+
+Жду код + ответы на 5 вопросов.
+
+---
+
+# M09 — Entity Lifecycle: Transient / Managed / Detached / Removed
+
+Полный текст: `history/04-m09-entity-lifecycle.md`.
+Ученик решил: M08 (SqlStatement/Condition) отложен на будущее, идём дальше по этапам.
+
+## 1. Проблема (всё проверено на текущем коде + живой БД)
+
+1. `selectById` дважды → два разных объекта на одну строку (`u1 == u2` false, `equals` false);
+   `u1.setName("CHANGED")` → `u2.name` остался старым. Два «пользователя №1» в памяти.
+2. `insert` одного объекта дважды → две строки в БД (id=11, потом id=12), первая стала сиротой.
+3. `insert` объекта с существующим id=1 → тихо создалась строка id=13. Ни ошибки, ни предупреждения.
+4. `update(detached)` затирает чужие изменения: другой процесс поставил `age=99`, `update` вернул `age=null`.
+5. `deleteById(99999)` → исключение (это как раз близко к Hibernate).
+
+## 2. Теория
+
+- Состояние — свойство пары (объект, контекст), не объекта. Без контекста состояний не существует.
+- 4 состояния: Transient (нет строки, контекст не знает), Managed (контекст следит), Detached (строка есть,
+  контекст не знает), Removed (помечен на удаление).
+- Transient и Detached неразличимы по объекту (у обоих может быть id != null). Разница — знает ли контекст.
+- Переходы: persist(transient)→Managed; persist(managed)→no-op; persist(detached)→PersistentObjectException;
+  find→Managed (повторный find — тот же объект); remove(managed)→Removed; remove(transient)→молча;
+  merge(detached)→НОВЫЙ Managed (SELECT + копирование), исходный остаётся Detached; close→все Detached.
+- merge возвращает другой объект → результат обязательно переприсваивать.
+- persist = «создай» (id существующей строки — противоречие), merge = «синхронизируй» (id — зацепка).
+- remove(transient) молчит, потому что удалять нечего; deleteById утверждает существование → StaleStateException.
+
+## 3. Внутреннее устройство
+
+- `EntityState.getEntityState`: есть `EntityEntry`? → PERSISTENT/DELETED; нет → `ForeignKeys.isTransient` → TRANSIENT/DETACHED.
+- `ForeignKeys.isTransient`: interceptor → persister.isTransient (id==null → true; version/id unsaved-value; 2nd-level cache)
+  → assumed → `getDatabaseSnapshot` (SELECT в БД). Отсюда «Hibernate делает SELECT перед save()».
+- `EntityKey` = (id, persister); `persister` в ключе, чтобы `User#1` и `Order#1` не схлопнулись.
+- `PersistenceContext`: `entitiesByKey` (Identity Map), `entriesByEntity`, `snapshots`.
+- `persist`/`remove`/`merge` — switch по состоянию (`DefaultPersistEventListener`, `DefaultDeleteEventListener`,
+  `DefaultMergeEventListener.entityIsDetached` → `source.get(...)` + `copyValues` + `event.setResult(target)`).
+- Операции откладываются: `ActionQueue` (`insertions`, `updates`, `deletions`, `orphanRemovals`),
+  порядок задаёт `EXECUTABLE_LISTS_MAP` (LinkedHashMap): OrphanRemoval → Insert → Update → ... → Delete.
+- Проверено на PG: INSERT 'A' до DELETE 'A' при unique(name) → duplicate key; DELETE до INSERT → OK.
+  FK: child до parent → FK violation; parent до child → OK. Отсюда `InsertActionSorter` (этап 10).
+
+## 4. Практика
+
+- Шаг A: `record EntityKey(Class<?> entityType, Object id)` (id != null).
+- Шаг B: `PersistenceContext` — `managed` (HashMap по EntityKey), `keys` и `removed` — **IdentityHashMap**
+  (сущности не переопределяют equals: проверено `u1.equals(u2) == false`).
+- Шаг C: `EntityManager` — persist/find/remove/merge/contains/getState/flush/clear/close + `enum EntityState`.
+  Правила для каждого состояния расписаны в уроке. flush: INSERT → UPDATE → DELETE.
+- Шаг D: 9 проверок на реальных данных.
+
+## 5. Вопросы
+
+1. Почему «какое состояние у объекта?» — вопрос без ответа?
+2. Transient vs Detached: как Hibernate различает и какую цену платит?
+3. Почему persist(detached) — ошибка, а merge(detached) — нет?
+4. Почему merge возвращает другой объект? Что если не переприсвоить?
+5. Почему remove(transient) молчит, а deleteById(несуществующий) падает?
+6. Почему IdentityHashMap для сущностей и HashMap для EntityKey?
+
+## 6. Связь с Hibernate
+
+`EntityState` ↔ `org.hibernate.event.internal.EntityState`; `EntityKey` ↔ `org.hibernate.engine.spi.EntityKey`;
+`PersistenceContext` ↔ `PersistenceContext.entitiesByKey/entriesByEntity`; `getState` ↔ `EntityState.getEntityState`
++ `ForeignKeys.isTransient`; `persist`/`remove`/`merge` ↔ `DefaultPersistEventListener`/`DefaultDeleteEventListener`/
+`DefaultMergeEventListener`; `flush` ↔ `ActionQueue.executeActions()`.
+Важно: `Status` (внутренний, у EntityEntry) и `EntityState` (вычисляемый) — разные вещи.
+
+## 7. Итог
+
+Состояние = (объект, контекст); Transient vs Detached различаются только контекстом (иногда ценой SELECT);
+persist = создай, merge = синхронизируй; merge возвращает managed-копию; remove(transient) — no-op;
+IdentityHashMap для сущностей; flush в порядке INSERT → UPDATE → DELETE.
+
+---
+
+Жду код + ответы на 6 вопросов.
+
+---
+
+# M09 — Code Review (2026-12-18)
+
+Полный текст: `history/05-m09-review.md`.
+
+## Что сделано правильно
+- `EntityKey` — record с null-проверкой; `PersistenceContext`: `managed` — HashMap по EntityKey, `keys`/`removed`/`pendingInsert` — IdentityHashMap.
+- Все 9 пунктов шага D прошли (find twice ==, persist→MANAGED→flush, persist twice → 1 строка, persist(id=1) → IllegalStateException,
+  clear → DETACHED, merge(detached) → другой объект, remove(transient) молчит, remove(managed) → REMOVED → flush → find null, два новых → оба в БД).
+- `merge(detached)` возвращает managed-копию, аргумент остаётся detached; `copyState` не копирует PK.
+- `remove(transient)` молчит, `persist(removed)` снимает пометку, `find(removed)` → null.
+- `flush`: INSERT → UPDATE → DELETE. Ушёл вперёд: `EntitySnapshot` + `isDirty` — flush не делает UPDATE для чистых сущностей.
+
+## Что сломано (по приоритету)
+1. `contains(removed)` = true (Hibernate: false — `entry.getStatus() != DELETED && != GONE`).
+2. `persist(id=500)` тихо вставляет новую строку (Hibernate: `PersistentObjectException`, без SELECT).
+   Причина: `getState` делает `existsById` для любого id. Для identity `id != null` и не в контексте → сразу DETACHED.
+   SELECT в `isTransient` нужен только для assigned id (unsaved-value UNDEFINED).
+3. `merge(transient)` возвращает тот же объект и мутирует id (Hibernate: копия без PK → persist → вернуть копию;
+   аргумент не трогается). `merge(ghost id=999)` → тоже копия с новым id, а не мутация аргумента.
+4. `find` не видит pending insert (Hibernate: early insert для IDENTITY — INSERT прямо в persist,
+   `EntityIdentityInsertAction.isEarlyInsert() == true`, затем `makeEntityManaged()`).
+5. `persist` + `remove` до flush: ты отменяешь insert (rows=0), Hibernate делает INSERT + DELETE.
+6. Пять параллельных карт в `PersistenceContext` без единого источника правды → тема M10.
+7. Мелочи: сообщение persist(detached) врёт; `put` кидает ISE без сообщения; RowMapper протёк в API EntityManager;
+   `flush` коммитит (inTransaction) — flush ≠ commit; `IdentityMapExamp` в src/main; `Main` закомментирован.
+
+## Вопросы (коротко, перед M10)
+1. Почему `contains(removed)` должен быть false?
+2. Почему для identity Hibernate не делает SELECT в `isTransient`, а для assigned id — делает?
+3. Почему `merge(transient)` возвращает копию, а не аргумент?
+
+---
+
+# M10 — Persistence Context: Identity Map, EntityKey, ManagedEntity
+
+Полный текст: `history/06-m10-persistence-context.md`.
+
+## 1. Проблема
+- Пять карт — пять источников правды; инварианты размазаны по EntityManager.
+- `contains(removed)` = true (Hibernate: false).
+- `find` не видит `persist` (Hibernate: early insert для identity).
+- `getState` делает SELECT на каждый вызов (Hibernate: для identity — нет).
+- `merge` мутирует аргумент (Hibernate: возвращает копию).
+- `persist(id=500)` тихо вставляет новую строку (Hibernate: PersistentObjectException).
+
+## 2. Теория
+- Persistence Context — реестр, а не кэш: гарантия одного экземпляра на (тип, id) — семантика, а не оптимизация.
+- Одна запись `ManagedEntity`: entity + key + status + snapshot. Все инварианты в одном месте.
+- Два индекса: `byKey` (HashMap по EntityKey) и `byEntity` (IdentityHashMap по ссылке) — одни и те же записи.
+- `EntityKey` = (тип, id); в Hibernate — (id, EntityPersister).
+- `EntityState` (вычисляется) ≠ `EntityStatus` (хранится: MANAGED/REMOVED/SAVING).
+- Early insert: у identity id появляется только после INSERT → INSERT выполняется в persist
+  (`EntityIdentityInsertAction.isEarlyInsert() == true`, `ActionQueue.addResolvedEntityInsertAction` → `execute(insert)` → `makeEntityManaged()`).
+  Для assigned/sequence — INSERT откладывается до flush.
+- Гарантия одного экземпляра: второй find видит ключ в byKey и возвращает тот же объект без SQL.
+
+## 3. Внутреннее устройство
+- `StatefulPersistenceContext`: `entitiesByKey` (HashMap), `entityEntryContext` (IdentityHashMap entity→ManagedEntity),
+  `entitySnapshotsByKey`, `proxiesByKey`, `collectionsByKey`.
+- `EntityEntry`: getStatus/getId/getLoadedState/getDeletedState/isExistsInDatabase/getPersister/getEntityKey,
+  postInsert/postUpdate/postDelete. `postDelete` → status GONE, existsInDatabase false.
+- `Status`: MANAGED, READ_ONLY, DELETED, GONE, LOADING, SAVING.
+- persist: `addEntry(..., Status.SAVING, ...)` (заглушка от рекурсии) → insert action → `makeEntityManaged()`.
+- delete: `setEntryStatus(DELETED)` → `EntityDeleteAction.execute` → `persister.delete` → `removeEntry` → `postDelete()` (GONE) → `removeEntity`.
+- load: `persistenceContext.getEntity(key)` → если есть и не DELETED/GONE — вернуть; иначе SELECT + addEntity.
+- contains: `entry != null && status != DELETED && status != GONE`.
+- isTransient: id == null → true; version unsaved-value; id unsaved-value (identity NULL: id != null → false → DETACHED, без SELECT);
+  assigned UNDEFINED → null → `ForeignKeys.isTransient` → `getDatabaseSnapshot` (SELECT).
+
+## 4. Практика
+- Шаг A: `enum EntityStatus { MANAGED, REMOVED, SAVING }`; `ManagedEntity` (entity final, key, status, snapshot).
+- Шаг B: `PersistenceContext` — `byKey` (HashMap<EntityKey, ManagedEntity>), `byEntity` (IdentityHashMap<Object, ManagedEntity>);
+  get(key)/get(entity)/add/assignKey/remove/getManagedEntities/clear.
+- Шаг C: `EntityManager` — persist (early insert, SAVING, откат при ошибке), find, remove, merge (копия для transient/ghost),
+  contains (false для REMOVED), getState (без SELECT), flush (UPDATE → DELETE), clear/close.
+- Шаг D: 10 проверок на реальных данных.
+
+## 5. Вопросы
+1. Почему `contains(removed)` должен быть false?
+2. Зачем два индекса (`byKey` и `byEntity`)?
+3. Почему identity INSERT в persist, а assigned — в flush?
+4. Почему `getState` для identity не делает SELECT, а для assigned — делает?
+5. Почему `merge(transient)` возвращает копию? Что сломается, если вернуть аргумент?
+6. Зачем статус SAVING, если identity INSERT выполняется сразу?
+
+## 6. Связь с Hibernate
+`ManagedEntity` ↔ `EntityEntry` + `EntityEntryContext.ManagedEntityImpl`; `EntityStatus` ↔ `Status`;
+`byKey` ↔ `entitiesByKey`; `byEntity` ↔ `EntityEntryContext.nonEnhancedEntityXref`; `snapshot` ↔ `getLoadedState()`;
+`add`/`assignKey` ↔ `addEntity`/`addEntry`; `remove` ↔ `removeEntity`+`removeEntry`;
+persist early insert ↔ `AbstractSaveEventListener.performSaveOrReplicate` → `EntityIdentityInsertAction`;
+remove ↔ `setEntryStatus(DELETED)` → `EntityDeleteAction.execute` → `postDelete()` (GONE);
+find ↔ `DefaultLoadEventListener`; contains ↔ `SessionImpl.contains`; getState ↔ `EntityState.getEntityState` + `AbstractEntityPersister.isTransient`.
+
+## 7. Итог
+Persistence Context — реестр записей, а не набор кэшей; две карты (byKey HashMap, byEntity IdentityHashMap);
+EntityStatus (хранится) ≠ EntityState (вычисляется); identity INSERT в persist (early insert);
+contains(removed) = false; getState для identity без SELECT; merge всегда возвращает managed-экземпляр (для transient — копию).
+
+---
+
+Жду код + ответы на 6 вопросов.

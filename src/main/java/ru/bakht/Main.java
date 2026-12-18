@@ -1,3 +1,4 @@
+/*
 package ru.bakht;
 
 import ru.bakht.jdbc.DataSourceProvider;
@@ -47,24 +48,29 @@ public class Main {
         System.out.println("Первый пользователь:" + userById);
 
 
-        /*insert
+        */
+/*insert
         User user = new User();
         user.setName("Bakht");
         user.setAge(25);
         jdbcExecutor.insert(user);
         System.out.println("User: " + user);
-        jdbcExecutor.update(user);*/
+        jdbcExecutor.update(user);*//*
 
-        /*update
+
+        */
+/*update
         User user = new User();
         user.setId(393L);
         user.setName("Root");
         user.setAge(99);
         jdbcExecutor.update(user);
-        System.out.println("User updated: " + user);*/
+        System.out.println("User updated: " + user);*//*
+
 
         //get by ud
-        /*long id = 2L;
+        */
+/*long id = 2L;
         User user = jdbcExecutor.selectById(User.class, id)
                         .orElseThrow(() -> new SQLException("User not found by id:" + id));
         System.out.println("User by id: " + user);
@@ -76,7 +82,8 @@ public class Main {
 
         user = jdbcExecutor.selectById(User.class, id)
                 .orElseThrow(() -> new SQLException("User not found by id:" + id));
-        System.out.println("User by id: " + user);*/
+        System.out.println("User by id: " + user);*//*
+
 
         final String USER_NEW_NAME = "Tutu";
         userById.setName(USER_NEW_NAME);
@@ -93,4 +100,4 @@ public class Main {
         List<Event> events = jdbcExecutor.selectAll(Event.class, eventRowMapper);
         System.out.println("Все события:" + events);
     }
-}
+}*/
