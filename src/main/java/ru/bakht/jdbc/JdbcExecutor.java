@@ -94,7 +94,7 @@ public class JdbcExecutor {
 
     public <T> void update(T entity) throws SQLException {
         try (Connection connection = dataSource.getConnection()) {
-            update(connection, entity);
+            update(connection, entity, null);
         }
     }
 
@@ -160,12 +160,13 @@ public class JdbcExecutor {
     }
 
     @SuppressWarnings("unchecked")
-    public <T> void update(Connection connection, T entity) throws SQLException {
+    public <T> void update(Connection connection, T entity, List<FieldMetadata> changedFields) throws SQLException {
         if (entity == null) {
             throw new IllegalArgumentException("Entity must not be null");
         }
         EntityMetadata<T> metadata = metadataRegistry.get((Class<T>) entity.getClass());
-        String generatedUpdate = sqlGenerator.generateUpdate(metadata);
+        List<FieldMetadata> fields = changedFields != null ? changedFields : metadata.getFields();
+        String generatedUpdate = sqlGenerator.generateUpdate(metadata, fields);
 
         try (
                 PreparedStatement statement = connection.prepareStatement(generatedUpdate)
@@ -173,7 +174,7 @@ public class JdbcExecutor {
             int index = 1;
 
             FieldMetadata primaryKey = metadata.getPrimaryKey();
-            for (FieldMetadata field : metadata.getFields()) {
+            for (FieldMetadata field : fields) {
                 if (primaryKey == field) {
                     continue;
                 }

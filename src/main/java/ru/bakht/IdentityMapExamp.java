@@ -51,10 +51,10 @@ public class IdentityMapExamp {
         System.out.println(user == second); // true*/
 
 
-        User user = entityManager.find(User.class, 15L, rowMapper);
+        User user = entityManager.find(User.class, 1L, rowMapper);
 
-        user.setName("Root");
-        entityManager.remove(user);
+        user.setName("Root309");
+        //entityManager.remove(user);
 
         entityManager.flush();
     }

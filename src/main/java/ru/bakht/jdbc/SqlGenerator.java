@@ -21,8 +21,12 @@ public class SqlGenerator {
         return insertSqlCache.computeIfAbsent(metadata, md -> generateNewInsert(metadata));
     }
 
-    public <T> String generateUpdate(EntityMetadata<T> metadata) {
-        return updateSqlCache.computeIfAbsent(metadata, md -> generateNewUpdate(metadata));
+    public <T> String generateUpdate(EntityMetadata<T> metadata, List<FieldMetadata> changedFields) {
+        String sql = generateNewUpdate(metadata, changedFields);
+        if (metadata.getFields().size() == changedFields.size()) {
+            return updateSqlCache.computeIfAbsent(metadata, md -> sql);
+        }
+        return sql;
     }
 
     public <T> String generateSelectById(EntityMetadata<T> metadata) {
@@ -80,10 +84,10 @@ public class SqlGenerator {
         return sql.toString();
     }
 
-    private <T> String generateNewUpdate(EntityMetadata<T> metadata) {
+    private <T> String generateNewUpdate(EntityMetadata<T> metadata, List<FieldMetadata> changedFields) {
         StringBuilder sql = new StringBuilder("update " + metadata.getTableName() + " set ");
         List<String> columnNames = new ArrayList<>();
-        for (FieldMetadata field : metadata.getFields()) {
+        for (FieldMetadata field : changedFields) {
             if (field != metadata.getPrimaryKey()) {
                 columnNames.add(field.getColumnName());
             }

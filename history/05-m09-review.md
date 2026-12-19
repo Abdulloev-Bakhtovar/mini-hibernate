@@ -23,7 +23,7 @@
 4. `merge(detached)` возвращает managed-копию, аргумент остаётся detached; `copyState` не копирует PK.
 5. `remove(transient)` молчит, `remove(managed)` → REMOVED, `persist(removed)` снимает пометку, `find(removed)` → null.
 6. `flush`: INSERT → UPDATE → DELETE.
-7. Ты ушёл вперёд: `EntitySnapshot` + `isDirty` — flush не делает UPDATE для чистых сущностей
+7. Ты ушёл вперёд: `EntitySnapshot` + `getIfIsDirty` — flush не делает UPDATE для чистых сущностей
    (проверил: flush без изменений — ни одного UPDATE). Это материал M11, но сделано правильно.
 
 ## Что сломано (по приоритету)
@@ -133,7 +133,7 @@ Hibernate: `persist` уже положил `EntityInsertAction` в очеред�
   а не коммит транзакции. В Hibernate `flush()` не коммитит; `commit()` делает flush и потом commit.
   Вернёмся к этому в M12 (Transactions/Flush).
 - `IdentityMapExamp` лежит в `src/main`, `Main` полностью закомментирован.
-- `EntitySnapshot` — M11; сейчас он булев (`isDirty`), в M11 понадобится список изменённых полей.
+- `EntitySnapshot` — M11; сейчас он булев (`getIfIsDirty`), в M11 понадобится список изменённых полей.
 
 ## Вопросы (коротко, перед M10)
 

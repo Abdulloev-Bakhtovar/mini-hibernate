@@ -46,13 +46,16 @@ PostgreSQL (транзакции, уровни изоляции, MVCC, xmin/xmax
 - M08 — SQL Generator ч.2 (UPDATE/DELETE/динамические условия). Отложен учеником, идём дальше по этапам.
 - M09 — Entity Lifecycle (Transient/Managed/Detached/Removed). Код прислан, Code Review сделан (2026-12-18),
   выдан M10. Полный текст ревью: `history/05-m09-review.md`.
+- M10 — Persistence Context (Identity Map, EntityKey, ManagedEntity). Ошибки 1–6 исправлены (2026-12-18),
+  все 10 проверок шага D прошли, выдан M11. Полный текст: `history/06-m10-persistence-context.md`.
 
 ## Текущее состояние кода (не закоммичено)
 Пакеты: `jdbc` (DataSourceProvider, JdbcExecutor, DAO, EntityMetadata, FieldMetadata, MetadataRegistry, SqlGenerator),
 `mapping` (RowMapper, NamingStrategy, MetadataRowMapper, ReflectiveRowMapper, User/OrderRowMapper @Deprecated),
 `mapping.type` (BasicType, BasicTypeRegistry, BasicTypeRegistryFactory, BasicValueConverter, DescriptorBasedConverter),
 `mapping.type.java` (TypeDescriptor<T,J>, 8 дескрипторов, мёртвый TypeRegistry), `mapping.type.jdbc` (JdbcType + 8 реализаций),
-`model` (User, Order, Event, StatusType, Base), `persistence` (EntityKey, PersistenceContext, EntityManager, EntityState, EntitySnapshot).
+`model` (User, Order, Event, StatusType, Base), `persistence` (EntityKey, PersistenceContext, EntityManager, EntityState, EntitySnapshot,
+EntityStatus, ManagedEntity).
 `JdbcExecutor` получил `existsById`, `inTransaction(SqlWork<T>)`; `SqlWork` — функциональный интерфейс.
 
 Что работает: `User`/`Order` читаются и вставляются (identity PK), SQL генерируется из метаданных и кэшируется,
@@ -73,9 +76,9 @@ generated keys пишутся в объект, фильтр static/transient/syn
 - п.6 `JdbcExecutor`: `mapRow` удалён, `selectById`/`selectAll` принимают `RowMapper<T>` и делегируют в `querySingle`/`query`.
 
 ## Не пройдено
-- M10 — Persistence Context (Identity Map, EntityKey, ManagedEntity). ВЫДАН 2026-12-18, ожидается код + ответы на 6 вопросов.
-  Полный текст: `history/06-m10-persistence-context.md`.
-- Далее: Dirty Checking (8), Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12),
+- M11 — Dirty Checking (Snapshot, сравнение, динамический UPDATE). ВЫДАН 2026-12-18, ожидается код + ответы на 6 вопросов.
+  Полный текст: `history/07-m11-dirty-checking.md`.
+- Далее: Transactions/Flush (9), Relations (10), Lazy/Proxy (11), Caching (12),
   Hibernate Architecture (13), JPA (14), Spring Data JPA (15).
 - M08 (SqlStatement/Condition) — отложен, вернуться при необходимости.
 
@@ -87,3 +90,4 @@ generated keys пишутся в объект, фильтр static/transient/syn
 - `history/04-m09-entity-lifecycle.md` — урок M09 (Entity Lifecycle).
 - `history/05-m09-review.md` — Code Review M09 (прогон на БД + Hibernate 6.1.6).
 - `history/06-m10-persistence-context.md` — урок M10 (Persistence Context).
+- `history/07-m11-dirty-checking.md` — урок M11 (Dirty Checking).

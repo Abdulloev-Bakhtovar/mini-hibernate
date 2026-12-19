@@ -1238,7 +1238,7 @@ IdentityHashMap для сущностей; flush в порядке INSERT → UP
   clear → DETACHED, merge(detached) → другой объект, remove(transient) молчит, remove(managed) → REMOVED → flush → find null, два новых → оба в БД).
 - `merge(detached)` возвращает managed-копию, аргумент остаётся detached; `copyState` не копирует PK.
 - `remove(transient)` молчит, `persist(removed)` снимает пометку, `find(removed)` → null.
-- `flush`: INSERT → UPDATE → DELETE. Ушёл вперёд: `EntitySnapshot` + `isDirty` — flush не делает UPDATE для чистых сущностей.
+- `flush`: INSERT → UPDATE → DELETE. Ушёл вперёд: `EntitySnapshot` + `getIfIsDirty` — flush не делает UPDATE для чистых сущностей.
 
 ## Что сломано (по приоритету)
 1. `contains(removed)` = true (Hibernate: false — `entry.getStatus() != DELETED && != GONE`).
@@ -1325,6 +1325,103 @@ find ↔ `DefaultLoadEventListener`; contains ↔ `SessionImpl.contains`; getSta
 Persistence Context — реестр записей, а не набор кэшей; две карты (byKey HashMap, byEntity IdentityHashMap);
 EntityStatus (хранится) ≠ EntityState (вычисляется); identity INSERT в persist (early insert);
 contains(removed) = false; getState для identity без SELECT; merge всегда возвращает managed-экземпляр (для transient — копию).
+
+---
+
+Жду код + ответы на 6 вопросов.
+
+---
+
+# M10 — исправление ошибок 1–6 (2026-12-18)
+
+Ученик попросил исправить ошибки 1–6 из ревью M09 и дать следующую тему. Исправлено в коде:
+
+1. `contains(removed)` → false: `contains` смотрит `managed.getStatus() != EntityStatus.REMOVED`.
+2. `getState` больше не делает SELECT: `id != null` и не в контексте → DETACHED.
+   `persist(id=500)` → `IllegalStateException("detached entity passed to persist: ...")`, без SELECT.
+3. `merge` возвращает managed-экземпляр: для TRANSIENT и DETACHED-без-строки — копия без PK
+   (`copyWithoutId` → `persist(копия)` → вернуть копию); аргумент не мутируется.
+4. `find` видит `persist`: early insert для identity — INSERT в `persist`, затем `assignKey` + MANAGED + snapshot.
+5. `persist` + `remove` до flush: INSERT уже выполнен на persist, remove → REMOVED, flush → DELETE (как Hibernate).
+6. Контекст переписан на одну запись: `EntityStatus {MANAGED, REMOVED, SAVING}`, `ManagedEntity(entity, key, status, snapshot)`,
+   `PersistenceContext` — `byKey` (HashMap<EntityKey, ManagedEntity>) + `byEntity` (IdentityHashMap<Object, ManagedEntity>).
+
+Прогон `IdentityMapExamp` (10 проверок шага D) — все прошли:
+```
+1. find twice: a==b ? true
+2. after persist: id=32 state=MANAGED rows=1
+3. persist twice: id=33 rows=1
+4. OK: detached entity passed to persist: ru.bakht.model.User
+5. OK: detached entity passed to persist: ru.bakht.model.User rows=0
+6. after clear state=DETACHED
+7. merged==detached ? false state(merged)=MANAGED state(detached)=DETACHED
+7. after flush db=m10-merged
+8. merged==u ? false u.id=null merged.id=34 state(merged)=MANAGED
+9. remove(transient) state=TRANSIENT
+9. after remove: state=REMOVED contains=false
+9. after flush: find=null rows=0
+10. after persist+remove: contains=false
+10. after flush: rows=0
+```
+Доп. проверки: `merge(ghost id=999)` → копия с новым id, аргумент id=999 не тронут; `find` после `persist` → тот же объект.
+
+---
+
+# M11 — Dirty Checking: Snapshot, сравнение, динамический UPDATE
+
+Полный текст: `history/07-m11-dirty-checking.md`.
+
+## 1. Проблема
+- UPDATE пишет ВСЕ поля, даже если изменилось одно → lost update (age=99 потерян).
+- `getIfIsDirty` — boolean, нет списка изменённых полей.
+- Snapshot — поверхностная копия (ссылки), для mutable-типов ломается.
+- Snapshot обновляется не всегда (при падении flush — рассинхрон с БД).
+
+## 2. Теория
+- Почему не UPDATE сразу после setter: батчинг, порядок INSERT→UPDATE→DELETE, откат, лишние UPDATE,
+  привязка к границе транзакции.
+- Snapshot = копия загруженного из БД состояния; живёт в `EntityEntry.getLoadedState()` / `ManagedEntity.snapshot`.
+- Сравнение — часть типа: `BigDecimal` через `compareTo` (`BigDecimalJavaType.areEqual`), массивы через `Arrays.equals`,
+  `String/Integer/Long/LocalDate` через `equals`.
+- Static update (все колонки, кэш SQL) vs dynamic update (`@DynamicUpdate`, SQL из изменённых колонок, 2^n вариантов).
+- Snapshot после успешного UPDATE заменяется текущим состоянием.
+
+## 3. Внутреннее устройство
+- `DefaultFlushEntityEventListener.onFlushEntity` → `isUpdateNecessary` → `dirtyCheck` → `persister.findDirty` → `DirtyHelper.findDirty`
+  (возвращает `int[]` индексов изменённых свойств или null).
+- `getIfIsDirty` свойства: `properties[i].isDirtyCheckable() && type.isDirty(prev, cur, ...)` → `!isSame` → `!isEqual` → `javaType.areEqual`.
+- `scheduleUpdate` → `EntityUpdateAction(id, state, dirtyProperties, ..., previousState, ...)`.
+- `EntityUpdateAction.execute` → `persister.update(...)` → `entry.postUpdate(instance, state, nextVersion)` (snapshot = state).
+- `AbstractEntityPersister.update`: `isDynamicUpdate()` → `getPropertiesToUpdate(dirtyFields, ...)` → `generateUpdateString(propsToUpdate, ...)`
+  → `Update.addColumns(...)`; иначе `getUpdateStrings(...)` (static, `sqlUpdateStrings`).
+
+## 4. Практика
+- Шаг A: `EntitySnapshot.getDirtyFields(entity, metadata)` → `List<FieldMetadata>` в порядке метаданных; сравнение через
+  `TypeDescriptor.areEqual` (BigDecimal → compareTo); `getIfIsDirty` = `!getDirtyFields().isEmpty()`.
+- Шаг B: `SqlGenerator.generateUpdate(metadata, fields)` — только переданные поля, кэш по набору колонок.
+- Шаг C: `JdbcExecutor.update(connection, entity, fields)` — биндит только fields + PK.
+- Шаг D: `EntityManager.flush` — собирает `UpdateEntry(managed, dirtyFields)`, в транзакции UPDATE по полям,
+  после успеха обновляет snapshot.
+- Шаг E: 10 проверок на реальных данных (lost update не теряет age, UPDATE только изменённых колонок, чистый flush — 0 UPDATE,
+  BigDecimal 10.0 vs 10.00 — не dirty, и т.д.).
+
+## 5. Вопросы
+1. Почему Hibernate не делает UPDATE сразу после setter? Минимум три причины.
+2. Чем snapshot отличается от текущего состояния и когда обновляется?
+3. Почему BigDecimal через compareTo, а не equals?
+4. Почему dynamic update не дефолт? Что теряется?
+5. Почему snapshot должен быть deep copy для Date/массивов/коллекций?
+6. Что произойдёт, если после flush не обновить snapshot?
+
+## 6. Связь с Hibernate
+`EntitySnapshot` ↔ `EntityEntry.getLoadedState()`; `getDirtyFields` ↔ `dirtyCheck` → `DirtyHelper.findDirty`;
+`TypeDescriptor.areEqual` ↔ `JavaType.areEqual`; `generateUpdate(metadata, fields)` ↔ `generateUpdateString` + `Update`;
+static ↔ `getUpdateStrings`/`sqlUpdateStrings`; dynamic ↔ `isDynamicUpdate()` + `getPropertiesToUpdate`;
+`flush` UPDATE ↔ `EntityUpdateAction.execute`; обновление snapshot ↔ `entry.postUpdate`.
+
+## 7. Итог
+Snapshot — копия состояния из БД; сравнение — часть типа; dynamic update не дефолт из-за 2^n SQL и кэша prepared statements;
+snapshot обновляется после успешного UPDATE; deep copy для mutable-типов.
 
 ---
 
