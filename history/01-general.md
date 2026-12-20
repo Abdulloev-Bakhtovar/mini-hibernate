@@ -1426,3 +1426,208 @@ snapshot обновляется после успешного UPDATE; deep copy 
 ---
 
 Жду код + ответы на 6 вопросов.
+
+---
+
+# M11 — Code Review (2026-12-19)
+
+Код принят. Прогон на БД — все 10 пунктов шага E прошли:
+
+```
+1. after flush: name=m11-renamed age=99   (lost update не потерял age)
+2. after flush: name=m11-x age=99         (UPDATE только name)
+3. flush without changes: OK              (0 UPDATE)
+4. same value flush: OK                   (0 UPDATE)
+5. after flush: name=m11-x age=null       (UPDATE только age)
+6. after flush: name=m11-both age=55      (UPDATE name, age)
+7. flush twice: name=m11-twice age=55
+8. snapshot after flush: name=m11-snap age=55
+10. after persist+change: name=m11-new age=20
+```
+
+Что сделано:
+- `EntitySnapshot.getIfIsDirty(entity, metadata)` → `List<FieldMetadata>` в порядке метаданных, PK пропускается.
+- `SqlGenerator.generateUpdate(metadata, changedFields)` — SQL только из переданных полей; кэш для полного набора.
+- `JdbcExecutor.update(connection, entity, changedFields)` — биндит только переданные поля + PK.
+- `EntityManager.flush` — `Map<ManagedEntity, List<FieldMetadata>> updated`, UPDATE по полям, snapshot обновляется после успеха.
+- `IdentityMapExamp2` — 10 проверок шага D.
+
+Замечания (не блокеры, осознанно оставлены):
+- сравнение через `Objects.equals` (BigDecimal 10.0 vs 10.00 — ложный dirty) — ученик решил не тратить время;
+- snapshot — поверхностная копия (mutable-типы) — то же решение;
+- `generateUpdate` кэширует только полный набор полей, частичные наборы генерируются каждый раз — ок для мини-ORM.
+
+---
+
+# M12 — Transactions и Flush
+
+Полный текст: `history/08-m12-transactions-flush.md`.
+
+## 1. Проблема
+- `flush()` делает commit (`inTransaction`) — flush и commit слиты.
+- Нет транзакции как объекта: нет begin/rollback, нет границы для нескольких flush.
+- Early insert (identity) идёт в autocommit → каждая вставка фиксируется сразу.
+- Snapshot обновляется до commit — при откате рассинхрон.
+- Нет auto-flush перед запросами (FlushMode).
+
+## 2. Теория
+- Три уровня: EntityManager (контекст+очередь), Transaction (граница), Connection (ресурс).
+- begin → setAutoCommit(false); commit → flush → connection.commit(); rollback → connection.rollback() + clear.
+- commit сначала flush, потом commit; если flush упал — rollback.
+- FlushMode: MANUAL / COMMIT / AUTO (дефолт: commit + перед запросом, если таблицы пересекаются) / ALWAYS.
+- Auto-flush: `SessionImpl.autoFlushIfRequired` → `DefaultAutoFlushEventListener` (`flushMightBeNeeded`, `flushIsReallyNeeded`).
+- Rollback → `SessionImpl.afterTransactionCompletion(false)` → `internalClear()` (контекст очищается).
+- Flush вне транзакции в JPA-режиме → `TransactionRequiredException` (`checkTransactionNeededForUpdateOperation`).
+
+## 3. Внутреннее устройство
+- `TransactionImpl.commit/rollback` → `JdbcResourceLocalTransactionCoordinatorImpl.TransactionDriverControlImpl`:
+  `beforeCompletionCallback()` → `SessionImpl.beforeTransactionCompletion()` → `flushBeforeTransactionCompletion()` → `managedFlush()`;
+  затем `jdbcResourceTransaction.commit()`; затем `afterCompletionCallback(true)`.
+- `SessionImpl.flush()` → `doFlush()` → `FlushEvent` → `DefaultFlushEventListener.onFlush`
+  → `flushEverythingToExecutions` → `performExecutions` (`ActionQueue.executeActions`) → `postFlush`.
+- `SessionImpl.afterTransactionCompletion`: `if (autoClear || !successful) internalClear()`.
+
+## 4. Практика
+- Шаг A: `Transaction` (begin/commit/rollback/isActive) — соединение из DataSource, autoCommit=false, commit → flush → commit,
+  rollback → rollback + clear, ошибки при неактивной транзакции.
+- Шаг B: `EntityManager.getTransaction()`, `flush()` без commit, SQL на соединении активной транзакции.
+- Шаг C: `enum FlushMode {MANUAL, COMMIT, AUTO, ALWAYS}`, set/get, auto-flush перед запросами для AUTO/ALWAYS, дефолт AUTO.
+- Шаг D: 10 проверок на реальных данных (rollback → нет строки, flush виден в другом соединении до rollback,
+  MANUAL → commit без flush, AUTO → selectAll видит изменения, ошибки без begin, два persist + rollback и т.д.).
+
+## 5. Вопросы
+1. Чем flush отличается от commit? Почему нельзя сливать?
+2. Почему commit сначала flush, потом commit? Что если flush упадёт?
+3. Зачем FlushMode.AUTO и почему не ALWAYS?
+4. Почему после rollback контекст очищается?
+5. Почему early insert должен идти в соединении активной транзакции?
+6. Что при flush вне транзакции в JPA-режиме?
+
+## 6. Связь с Hibernate
+`Transaction` ↔ `TransactionImpl` + `TransactionDriverControlImpl`; commit → flush → commit ↔ `beforeCompletionCallback` →
+`flushBeforeTransactionCompletion`; rollback → clear ↔ `afterTransactionCompletion(false)` → `internalClear`;
+`FlushMode` ↔ `org.hibernate.FlushMode`; auto-flush ↔ `autoFlushIfRequired` + `DefaultAutoFlushEventListener`;
+`flush()` ↔ `SessionImpl.flush` → `doFlush` → `FlushEvent`; flush вне транзакции ↔ `checkTransactionNeededForUpdateOperation`.
+
+## 7. Итог
+flush ≠ commit; commit = flush + commit; FlushMode AUTO — дефолт; rollback очищает контекст;
+early insert и flush — в соединении активной транзакции; flush вне транзакции в JPA → TransactionRequiredException.
+
+---
+
+Жду код + ответы на 6 вопросов.
+
+---
+
+# M12 — Code Review (2026-12-19)
+
+Полный текст: `history/09-m12-review.md`.
+
+## Что было прислано
+`jdbc/Transaction.java` (begin/commit/rollback/isActive, ThreadLocal<Connection>, поле flushMode) и `persistence/FlushMode.java`.
+`EntityManager` не тронут.
+
+## Что сломано (проверено на БД)
+```
+1. after rollback rows=0 isActive=true autoCommit=false closed=false
+2. after commit rows=1 isActive=false autoCommit=true closed=false
+3. EntityManager methods: getTransaction=false setFlushMode=false
+4. after flush (another conn) name=m12-flush
+```
+1. `rollback()` не завершает транзакцию: isActive=true, autoCommit=false, соединение не закрыто → утечка.
+2. `commit()` не закрывает соединение → утечка на каждый commit.
+3. `commit()` не делает flush; flushMode в Transaction мёртвый.
+4. EntityManager не знает про транзакцию: нет getTransaction/setFlushMode, flush() по-прежнему коммитит.
+5. begin() не проверяет активную транзакцию.
+6. ThreadLocal не нужен.
+7. rollback() не очищает контекст.
+
+## Что исправлено
+- `Transaction` перенесён в `persistence`, связан с `EntityManager`: begin (проверка active, autoCommit=false),
+  commit (flush если != MANUAL → commit; при ошибке rollback + clear), rollback (rollback → finish → clear),
+  finish (active=false, autoCommit=true, close), getConnection() package-private.
+- `EntityManager`: getTransaction(), getFlushMode()/setFlushMode(), flush() без commit (на соединении транзакции или inTransaction),
+  persist/find используют соединение транзакции, autoFlushIfRequired() перед find для AUTO/ALWAYS,
+  close() при активной транзакции → IllegalStateException.
+- `FlushMode` остался в `persistence`.
+
+## Прогон 10 проверок шага D
+```
+1. after rollback rows=0 state=DETACHED
+2. after commit rows=1 state=MANAGED
+3. after flush (tx conn) name=m12-flushed / after rollback name=Ali
+4. after commit name=m12-committed
+5. MANUAL commit name=m12-committed        (flush не было)
+6. AUTO after find (tx conn) name=m12-auto (auto-flush перед find)
+6b. MANUAL after find (tx conn) name=Ali   (auto-flush нет)
+7. OK: Transaction not successfully started
+8. OK: Transaction not successfully started
+9. after rollback rows=0
+10. after commit name=m12-twice
+```
+Замечание: flush внутри транзакции виден только на её соединении (другое соединение увидит после commit) — нормально для READ COMMITTED.
+
+---
+
+# M13 — Relations: ManyToOne / OneToMany, owning side, cascade, orphanRemoval
+
+Полный текст: `history/10-m13-relations.md`.
+
+## 1. Проблема
+- Нет навигации: Order.userId — число, не ссылка на User.
+- Нет cascade: persist заказа с новым пользователем → FK/not-null violation.
+- Нет orphanRemoval: убрал из коллекции — строка осталась.
+- Порядок INSERT/DELETE ломает FK (ребёнок до родителя / родитель до ребёнка).
+- Нет owning/inverse side: FK живёт в одной таблице (orders.user_id).
+
+## 2. Теория
+- FK живёт в orders.user_id → Order.user (ManyToOne) — owning side; User.orders (OneToMany) — inverse side (mappedBy="user").
+- Hibernate не синхронизирует стороны автоматически: менять обе (или owning).
+- Cascade: PERSIST/MERGE/REMOVE/REFRESH/DETACH/ALL. Без cascade persist(order) с transient user → TransientObjectException.
+- orphanRemoval: убрали ребёнка из коллекции → удалить строку (≠ cascade REMOVE: удалили родителя → удалились дети).
+- Порядок: INSERT родитель → ребёнок (InsertActionSorter); DELETE ребёнок → родитель.
+- Fetch: ManyToOne EAGER, OneToMany LAZY (в M13 — eager, прокси в M14).
+- Конвенция без аннотаций: поле-сущность (класс с id) → ManyToOne, колонка fieldName + "_id"; List<Entity> → OneToMany, mappedBy.
+
+## 3. Внутреннее устройство
+- `EntityType`/`ManyToOneType` в `propertyTypes`; `CollectionType`/`OneToManyType` + mappedBy.
+- `Cascade.cascade(action, cascadePoint, ...)` — обход propertyTypes, `style.doCascade(action)` → `action.cascade(...)`.
+- `CascadePoint` (BEFORE_INSERT_AFTER_DELETE, AFTER_INSERT_BEFORE_DELETE, AFTER_UPDATE, BEFORE_FLUSH, BEFORE_MERGE...),
+  `ForeignKeyDirection` (TO_PARENT/FROM_PARENT).
+- `CascadingActions.PERSIST/DELETE/MERGE`.
+- `ActionQueue.InsertActionSorter` (BatchIdentifier parentEntityNames/childEntityNames) — родители раньше детей.
+- orphanRemoval: `Cascade.deleteOrphans` + `PersistentCollection` snapshot.
+- `PersistentBag` (PersistentCollection): сессия, snapshot, initialized; CollectionUpdateAction/RemoveAction/RecreateAction.
+
+## 4. Практика
+- Шаг A: `Order.user` (User), `User.orders` (List<Order>), Order больше не хранит userId.
+- Шаг B: `RelationMetadata(field, targetType, columnName, owning)`, `CollectionMetadata(field, targetType, mappedBy)`;
+  EntityMetadata.getRelations()/getCollections(); getFields() — только базовые поля.
+- Шаг C: MetadataRowMapper: relation → читать user_id, создать User с id, положить в поле; null → null.
+- Шаг D: EntityManager.find: после загрузки — eager загрузка relations (find target) и collections (selectByColumn).
+- Шаг E: persist — cascade PERSIST (transient связанный → persist до INSERT); remove — cascade REMOVE (дети раньше);
+  flush — DELETE детей раньше родителя.
+- Шаг F: orphanRemoval — snapshot коллекции (id), исчезнувшие → deleteById, новые → persist.
+- Шаг G: 10 проверок на реальных данных.
+
+## 5. Вопросы
+1. Почему FK живёт только на одной стороне? owning/inverse?
+2. Почему user.getOrders().add(order) без order.setUser(user) не изменит FK?
+3. Чем cascade REMOVE отличается от orphanRemoval?
+4. Почему INSERT родитель → ребёнок, DELETE наоборот?
+5. Почему ManyToOne EAGER, OneToMany LAZY?
+6. Что при persist(order) с transient user без cascade?
+
+## 6. Связь с Hibernate
+RelationMetadata ↔ EntityType/ManyToOneType; CollectionMetadata ↔ CollectionType/OneToManyType + mappedBy;
+persist/remove cascade ↔ Cascade.cascade(CascadingActions.PERSIST/DELETE); порядок INSERT ↔ InsertActionSorter;
+порядок DELETE ↔ EntityDeleteAction + EXECUTABLE_LISTS_MAP; orphanRemoval ↔ Cascade.deleteOrphans + PersistentCollection snapshot;
+eager ↔ EntityType + DefaultLoadEventListener; user.getOrders() ↔ PersistentBag.
+
+## 7. Итог
+FK на одной стороне (owning/inverse); стороны не синхронизируются автоматически; cascade REMOVE ≠ orphanRemoval;
+INSERT родитель → ребёнок, DELETE ребёнок → родитель; ManyToOne EAGER, OneToMany LAZY; persist с transient без cascade → ошибка.
+
+---
+
+Жду код + ответы на 6 вопросов.

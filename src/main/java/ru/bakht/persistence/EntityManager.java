@@ -6,6 +6,7 @@ import ru.bakht.jdbc.JdbcExecutor;
 import ru.bakht.jdbc.MetadataRegistry;
 import ru.bakht.mapping.RowMapper;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,11 +23,26 @@ public class EntityManager implements AutoCloseable {
     private final PersistenceContext context;
     private final JdbcExecutor executor;
     private final MetadataRegistry metadataRegistry;
+    private final Transaction transaction;
+    private FlushMode flushMode = FlushMode.AUTO;
 
     public EntityManager(PersistenceContext context, JdbcExecutor executor, MetadataRegistry metadataRegistry) {
         this.context = context;
         this.executor = executor;
         this.metadataRegistry = metadataRegistry;
+        this.transaction = new Transaction(this);
+    }
+
+    public Transaction getTransaction() {
+        return transaction;
+    }
+
+    public FlushMode getFlushMode() {
+        return flushMode;
+    }
+
+    public void setFlushMode(FlushMode flushMode) {
+        this.flushMode = flushMode;
     }
 
     public boolean contains(Object entity) {
@@ -55,7 +71,12 @@ public class EntityManager implements AutoCloseable {
                 ManagedEntity managed = new ManagedEntity(entity, null, EntityStatus.SAVING, null);
                 context.add(managed);
                 try {
-                    executor.insert(entity);
+                    Connection connection = transaction.getConnection();
+                    if (connection != null) {
+                        executor.insert(connection, entity);
+                    } else {
+                        executor.insert(entity);
+                    }
                 } catch (SQLException | RuntimeException e) {
                     context.remove(managed);
                     throw e;
@@ -70,6 +91,8 @@ public class EntityManager implements AutoCloseable {
     }
 
     public <T> T find(Class<T> type, Object id, RowMapper<T> rowMapper) throws SQLException {
+        autoFlushIfRequired();
+
         EntityKey key = new EntityKey(type, id);
         ManagedEntity managed = context.get(key);
         if (managed != null) {
@@ -79,7 +102,10 @@ public class EntityManager implements AutoCloseable {
             return type.cast(managed.getEntity());
         }
 
-        Optional<T> loaded = executor.selectById(type, id, rowMapper);
+        Connection connection = transaction.getConnection();
+        Optional<T> loaded = connection != null
+                ? executor.selectById(connection, type, id, rowMapper)
+                : executor.selectById(type, id, rowMapper);
         if (loaded.isEmpty()) {
             return null;
         }
@@ -133,31 +159,40 @@ public class EntityManager implements AutoCloseable {
         throw new UnsupportedOperationException("merge for state " + state + " not implemented");
     }
 
-    // todo M12 (Transactions/Flush)  snapshot должен обновляться только после успешного commit/выполнения SQL
+    /**
+     * Синхронизирует контекст с БД. НЕ коммитит транзакцию.
+     */
     public void flush() throws SQLException {
         Map<ManagedEntity, List<FieldMetadata>> updated = new HashMap<>();
         List<ManagedEntity> deleted = new ArrayList<>();
 
         for (ManagedEntity managed : context.getManagedEntities()) {
-            List<FieldMetadata> changedFields = managed.getSnapshot()
-                    .getIfIsDirty(managed.getEntity(), metadataRegistry.get(managed.getEntity().getClass()));
             if (managed.getStatus() == EntityStatus.REMOVED) {
                 deleted.add(managed);
-            } else if (managed.getStatus() == EntityStatus.MANAGED
-                    && managed.getSnapshot() != null && !changedFields.isEmpty()) {
-                updated.put(managed, changedFields);
+                continue;
+            }
+            if (managed.getStatus() == EntityStatus.MANAGED && managed.getSnapshot() != null) {
+                List<FieldMetadata> changedFields = managed.getSnapshot()
+                        .getIfIsDirty(managed.getEntity(), metadataRegistry.get(managed.getEntity().getClass()));
+                if (!changedFields.isEmpty()) {
+                    updated.put(managed, changedFields);
+                }
             }
         }
 
-        executor.inTransaction(connection -> {
-            for (ManagedEntity managed : updated.keySet()) {
-                executor.update(connection, managed.getEntity(), updated.get(managed));
-            }
-            for (ManagedEntity managed : deleted) {
-                executor.deleteById(connection, managed.getEntity().getClass(), managed.getKey().id());
-            }
-            return null;
-        });
+        if (updated.isEmpty() && deleted.isEmpty()) {
+            return;
+        }
+
+        Connection txConnection = transaction.getConnection();
+        if (txConnection != null) {
+            executeFlush(txConnection, updated, deleted);
+        } else {
+            executor.inTransaction(connection -> {
+                executeFlush(connection, updated, deleted);
+                return null;
+            });
+        }
 
         for (ManagedEntity managed : updated.keySet()) {
             managed.setSnapshot(new EntitySnapshot(managed.getEntity(),
@@ -165,6 +200,23 @@ public class EntityManager implements AutoCloseable {
         }
         for (ManagedEntity managed : deleted) {
             context.remove(managed);
+        }
+    }
+
+    private void executeFlush(Connection connection,
+                              Map<ManagedEntity, List<FieldMetadata>> updated,
+                              List<ManagedEntity> deleted) throws SQLException {
+        for (Map.Entry<ManagedEntity, List<FieldMetadata>> entry : updated.entrySet()) {
+            executor.update(connection, entry.getKey().getEntity(), entry.getValue());
+        }
+        for (ManagedEntity managed : deleted) {
+            executor.deleteById(connection, managed.getEntity().getClass(), managed.getKey().id());
+        }
+    }
+
+    private void autoFlushIfRequired() throws SQLException {
+        if (flushMode == FlushMode.AUTO || flushMode == FlushMode.ALWAYS) {
+            flush();
         }
     }
 
@@ -182,6 +234,9 @@ public class EntityManager implements AutoCloseable {
 
     @Override
     public void close() {
+        if (transaction.isActive()) {
+            throw new IllegalStateException("Cannot close EntityManager with active transaction");
+        }
         context.clear();
     }
 
